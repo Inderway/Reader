@@ -16,6 +16,34 @@ class TocLevelTest {
     }
 
     @Test
+    fun newVolumeFormsAreLevelZero() {
+        assertEquals(0, TocParser.levelOfTitle("卷一 序"))
+        assertEquals(0, TocParser.levelOfTitle("卷1"))
+        assertEquals(0, TocParser.levelOfTitle("集二"))
+        assertEquals(0, TocParser.levelOfTitle("部三"))
+        assertEquals(0, TocParser.levelOfTitle("篇四"))
+        assertEquals(0, TocParser.levelOfTitle("第一部"))
+        assertEquals(0, TocParser.levelOfTitle("【第一卷】 起始"))
+        assertEquals(0, TocParser.levelOfTitle("上部"))
+        assertEquals(0, TocParser.levelOfTitle("下部"))
+        assertEquals(0, TocParser.levelOfTitle("上卷"))
+        assertEquals(0, TocParser.levelOfTitle("下卷"))
+        assertEquals(0, TocParser.levelOfTitle("Volume 1 Start"))
+        assertEquals(0, TocParser.levelOfTitle("VOL.2 Next"))
+        assertEquals(0, TocParser.levelOfTitle("vol 3 Last"))
+    }
+
+    @Test
+    fun decorationAndFullWidthSpaceLevels() {
+        assertEquals(1, TocParser.levelOfTitle("◆第一章 开始"))
+        assertEquals(1, TocParser.levelOfTitle("【第二章】 继续"))
+        assertEquals(0, TocParser.levelOfTitle("（第三部） 风暴"))
+        assertEquals(1, TocParser.levelOfTitle("第1　章 甲"))
+        assertEquals(0, TocParser.levelOfTitle("第1　卷 乙"))
+        assertEquals(2, TocParser.levelOfTitle("第2　节 丙"))
+    }
+
+    @Test
     fun chapterAndHuiAreLevelOne() {
         assertEquals(1, TocParser.levelOfTitle("第一章 开始"))
         assertEquals(1, TocParser.levelOfTitle("第2章 继续"))

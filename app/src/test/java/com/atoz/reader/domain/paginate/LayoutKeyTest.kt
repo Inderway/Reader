@@ -24,7 +24,7 @@ class LayoutKeyTest {
 
     @Test
     fun formatMatchesSpecification() {
-        val expected = "1000000:1700000000000:720x1280:54:1.5:0.9:SourceHanSansCN-Medium"
+        val expected = "1000000:1700000000000:720x1280:54:1.5:0.9:SourceHanSansCN-Medium:1"
         assertEquals(
             expected,
             LayoutKey.of(1_000_000L, 1_700_000_000_000L, 720, 1280, 54, 1.5f, 0.9f, "SourceHanSansCN-Medium"),

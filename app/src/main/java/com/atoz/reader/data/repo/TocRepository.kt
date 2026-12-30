@@ -21,8 +21,8 @@ class TocRepository(
      */
     suspend fun getCached(bookId: Long, fileSize: Long, lastModified: Long): List<TocEntity>? =
         withContext(dispatchers.io) {
-            val meta = kvDao.get(metaKey(bookId))?.value ?: return@withContext null
-            if (meta != metaValue(fileSize, lastModified)) return@withContext null
+            val meta = kvDao.get(metaKey(bookId))?.value
+            if (!isCacheValid(meta, fileSize, lastModified)) return@withContext null
             tocDao.getByBook(bookId)
         }
 
@@ -59,8 +59,16 @@ class TocRepository(
     companion object {
         private const val META_KEY_PREFIX = "tocMeta:"
 
+        /** 目录解析规则变更时递增，使所有旧缓存失效并重新解析。 */
+        const val PARSER_VERSION = 2
+
         fun metaKey(bookId: Long): String = "$META_KEY_PREFIX$bookId"
 
-        private fun metaValue(fileSize: Long, lastModified: Long): String = "$fileSize:$lastModified"
+        private fun metaValue(fileSize: Long, lastModified: Long): String =
+            "$fileSize:$lastModified:$PARSER_VERSION"
+
+        /** 目录缓存指纹校验：文件大小、修改时间与解析器版本三者均一致才有效。 */
+        internal fun isCacheValid(meta: String?, fileSize: Long, lastModified: Long): Boolean =
+            meta != null && meta == metaValue(fileSize, lastModified)
     }
 }

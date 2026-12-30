@@ -6,6 +6,9 @@ object LayoutKey {
     const val PARA_GAP_RATIO = 0.9f
     const val DEFAULT_FONT_ID = "SourceHanSansCN-Medium"
 
+    /** 分页算法变更时递增，使旧布局键的缓存失效。 */
+    const val PAGINATOR_VERSION = 1
+
     /** 主题不进布局键：换主题只换颜色，不需要重新分页。 */
     fun of(
         fileSize: Long,
@@ -17,5 +20,5 @@ object LayoutKey {
         paraGapRatio: Float = PARA_GAP_RATIO,
         fontId: String = DEFAULT_FONT_ID,
     ): String =
-        "$fileSize:$lastModified:${contentWidthPx}x${contentHeightPx}:$fontSizePx:$lineHeightRatio:$paraGapRatio:$fontId"
+        "$fileSize:$lastModified:${contentWidthPx}x${contentHeightPx}:$fontSizePx:$lineHeightRatio:$paraGapRatio:$fontId:$PAGINATOR_VERSION"
 }

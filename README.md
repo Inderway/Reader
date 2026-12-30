@@ -1,4 +1,4 @@
-# Reader
+﻿# Reader
 
 简约的 Android 原生 `.txt` 阅读器（Kotlin + Jetpack Compose）。不复制图书文件，书架只保存 `.txt` 的绝对路径，阅读、替换、转码都直接作用于原文件（唯一的例外是替换/转码前的私有目录备份，用于一次回滚与崩溃恢复）。
 
@@ -27,7 +27,7 @@
 
 ```powershell
 # 在项目根目录（E:\Github\Reader）
-.\gradlew.bat testDebugUnitTest      # 运行全部 JVM 单元测试（141 个用例）
+.\gradlew.bat testDebugUnitTest      # 运行全部 JVM 单元测试（183 个用例）
 .\gradlew.bat assembleDebug          # 构建 debug APK
 # 也可以一起跑：
 .\gradlew.bat testDebugUnitTest assembleDebug
@@ -90,7 +90,7 @@
 - 分页：预排版（`StaticLayout` 行切分 + 固定行高/段距的 y 累加，分页与绘制共用同一套排版代码）。打开书先用临时索引从锚点所在段首排 20 页立即可读，后台从 0 全量分页，追平后切回真实页码/总页数；分页结果按布局键缓存，缓存不完整时从已算偏移续算。换主题不重新分页；改字号/可用尺寸变化重新分页并定位到包含原锚点字符的页（连续多次改字号不漂移）。
 - 进度与启动路由：锚点 = 当前页首行第一个字符偏移；翻页、退出、App 进后台时保存当前页首行偏移；布局变化不改写稳定锚点；只有显式翻页/跳转更新锚点。上次在阅读页未返回书架就退出（含杀进程/系统回收）→ 下次启动直接进入该书并定位到锚点；若该书已删除或文件不可读 → 回书架并提示。
 - 边栏（左侧 72%，底部为设置栏）：搜索框 + "搜索" + 小箭头（展开替换面板）；标签"目录 / 书签 / 搜索"（默认目录）；底部当前编码按钮（如 `UTF-8 ▾`）。
-  - 目录：默认正则识别章节（`第一章`/`第1 章`/`第 1 章`/`序章`/`番外`/`Chapter 3` 等，命中行前 40 码点作为标题，不足 2 条视为无目录 → "未识别到目录"）；结果缓存到 `toc` 表，文件变化后重新解析；点击跳转。
+  - 目录：默认正则识别章节（`第一章`/`第1 章`/`第 1 章`/`第一卷`/`第1　章` 全角空格、`卷X`/`集X`/`部X`/`篇X`、`上部`/`下部`/`上卷`/`下卷`/`上篇`/`下篇`/`上集`/`下集`、`Volume 1`/`VOL.2`/`vol 3`、`序章`/`番外`/`Chapter 3` 等；行首允许空白与常见装饰前缀如 `【第一卷】`、`◆第二章`、`（第三部）`；卷级新写法要求整行 trim 后 ≤ 40 字以防正文误命中；命中行经标题清洗后按码点截断前 40 字作为显示标题（装饰符号/括号替换为空格、连续空白含全角空格折叠为单个半角空格并去首尾空白，如 `★☆【第十三卷　比翼双飞】☆★` → `第十三卷 比翼双飞`；匹配与 offset 仍基于原始行，清洗只影响显示与缓存标题），不足 2 条视为无目录 → "未识别到目录"）；层级缩进（第X卷/集/部/篇、卷X 等、上下卷/部/篇/集、英文 Volume = 0 最高级、章/回 = 1、节 = 2，特殊标题与英文 Chapter = 1，全书最浅层级归一化为 0；层级不入库、由标题推导并按 `(8 + level × 16)dp` 左缩进，最高级稍加粗）；结果缓存到 `toc` 表，文件变化后重新解析；打开目录自动瞬时滚动到当前页所在章节并以主题强调色高亮；点击跳转。
   - 书签：按添加时间倒序；每条显示上下文（位置前 20 字 + 位置后 40 字，位置处字符高亮）与添加时间；点击跳转、可单条删除。
   - 搜索：大小写敏感、严格子串、不支持正则、不跨换行；后台扫描带进度；结果持久化（每本书保留上一次查询词与结果，重启仍在）；最多显示前 5000 条并提示"共 N 处，仅显示前 5000 处"；每条显示命中前 30 字 + 高亮命中词 + 命中后 30 字（换行替换为空格）；点击结果跳到命中页并以 `matchBg` 高亮，边栏关闭但高亮保留；翻页、手动关边栏、改字号重排、其他跳转清除高亮。新搜索进行中保留上一次结果，完成后才在事务里整体替换（中途被杀不丢"上一次结果"）。
   - 跳转目标暂不可达时先挂起（提示"正在定位…"），期间手动翻页会取消该挂起跳转。
@@ -141,8 +141,8 @@
 
 ## 4. 数据与存储
 
-- Room 数据库：应用私有 `reader.db`，表：`books`（书架引用，`path` 唯一）、`folders`、`toc`、`bookmarks`、`search_state`、`search_hits`、`page_cache`、`transactions`、`kv`（`lastFolder`、`inReader`、`lastOpenedBookId`、`themeId`、`fontSize`，以及内部目录缓存指纹 `tocMeta:<bookId>`）。
-- 分页缓存只存每页起始偏移（小端 Long 数组）；搜索只存命中明细（最多 5000 条）；不保存正文文本副本。
+- Room 数据库：应用私有 `reader.db`，表：`books`（书架引用，`path` 唯一）、`folders`、`toc`、`bookmarks`、`search_state`、`search_hits`、`page_cache`、`transactions`、`kv`（`lastFolder`、`inReader`、`lastOpenedBookId`、`themeId`、`fontSize`，以及内部目录缓存指纹 `tocMeta:<bookId>`）。目录缓存指纹格式为 `<fileSize>:<lastModified>:<PARSER_VERSION>`（当前 `TocRepository.PARSER_VERSION = 2`），解析规则升级后旧指纹自动失效，首次打开旧书会重新解析并覆盖目录缓存。
+- 分页缓存只存每页起始偏移（小端 Long 数组）；搜索只存命中明细（最多 5000 条）；不保存正文文本副本。布局键末尾附带 `PAGINATOR_VERSION`（当前 `LayoutKey.PAGINATOR_VERSION = 1`），分页算法升级后旧布局键不再命中缓存，首次打开会重新分页（显示"计算中"）。
 - 回滚备份：`filesDir/tx/<uuid>.bak`（全局只保留最近一次；删除图书/文件夹时清理）。
 - 临时文件：替换/转码期间原文件同目录下的 `<原文件名>.reader-tmp`（成功后改名消失；失败/崩溃恢复时清理）。
 
@@ -190,7 +190,7 @@ app/src/main/java/com/atoz/reader/
 │   ├── model/     Theme、TocItem
 │   ├── text/      TextSource、ParagraphSplitter、ParagraphLayout
 │   ├── paginate/  LayoutKey、PageIndex、Paginator、AnchorLocator
-│   ├── toc/       TocParser
+│   ├── toc/       TocParser、TocIndex
 │   ├── search/    SearchEngine（HitScanner）
 │   ├── replace/   ReplaceEngine、TransactionManager、TransactionPersistence
 │   └── shelf/     ShelfOrdering
@@ -201,7 +201,7 @@ app/src/main/assets/
 ├── fonts/SourceHanSansCN-Medium.otf
 └── licenses/OFL.txt
 
-app/src/test/java/com/atoz/reader/   JVM 单元测试（141 个用例）
+app/src/test/java/com/atoz/reader/   JVM 单元测试（183 个用例）
 实机测试清单.md                       实机验收步骤（合并 Phase 1–6 的待验证项）
 需求.md / 开发计划.md                 规格与开发计划（只读）
 ```
@@ -210,5 +210,5 @@ app/src/test/java/com/atoz/reader/   JVM 单元测试（141 个用例）
 
 ## 8. 测试
 
-- 单元测试：`.\gradlew.bat testDebugUnitTest`（141 个用例：编码检测、目录浏览器工具、段落切分、分页索引与布局键、锚点定位、目录解析、搜索引擎、替换引擎、事务/回滚/崩溃恢复、书架排序纯函数、隔空传书服务端与控制器）。
+- 单元测试：`.\gradlew.bat testDebugUnitTest`（183 个用例：编码检测、目录浏览器工具、段落切分、分页索引与布局键、锚点定位、目录解析与层级/当前章节索引、搜索引擎、替换引擎、事务/回滚/崩溃恢复、书架排序纯函数、隔空传书服务端与控制器、本地文件删除与页码进度映射等）。
 - 实机测试：按根目录 [`实机测试清单.md`](实机测试清单.md) 逐条勾选（设备端行为如手势、沉浸式、拖拽、隔空传书局域网可达性、性能指标只能在实机上验证）。

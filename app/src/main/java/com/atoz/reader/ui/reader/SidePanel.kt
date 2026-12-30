@@ -352,7 +352,7 @@ private fun TocTabContent(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onTocClick(item) }
-                            .padding(start = (8 + item.level * 16).dp, end = 4.dp, vertical = 10.dp),
+                            .padding(start = (8 + item.level * 16).dp, top = 10.dp, end = 4.dp, bottom = 10.dp),
                     )
                 }
             }
