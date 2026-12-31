@@ -25,6 +25,7 @@ import com.atoz.reader.domain.paginate.LayoutKey
 import com.atoz.reader.domain.paginate.PageIndex
 import com.atoz.reader.domain.paginate.PaginateChunk
 import com.atoz.reader.domain.paginate.Paginator
+import com.atoz.reader.domain.paginate.neighborAvailability
 import com.atoz.reader.domain.replace.ReplaceEngine
 import com.atoz.reader.domain.replace.TransactionManager
 import com.atoz.reader.domain.search.SearchEngine
@@ -84,6 +85,9 @@ data class ReaderUiState(
     val encoding: String = "",
     val loading: Boolean = true,
     val content: ReaderContent? = null,
+    /** 上一页 / 下一页内容，仅用于翻页滑动动画的相邻页并排渲染；越界或不可用时为 null。 */
+    val prevContent: ReaderContent? = null,
+    val nextContent: ReaderContent? = null,
     val currentPage: Int = 0,
     /** null 表示总页数还在后台计算（界面显示“计算中”）。 */
     val pageCount: Int? = null,
@@ -621,6 +625,8 @@ class ReaderViewModel(
             it.copy(
                 encoding = loaded.encoding,
                 content = null,
+                prevContent = null,
+                nextContent = null,
                 panelVisible = false,
                 replaceExpanded = false,
                 tocItems = emptyList(),
@@ -849,7 +855,15 @@ class ReaderViewModel(
             fontSizePx = fontSizePx,
             fontId = fontId,
         )
-        _uiState.update { it.copy(pageCount = null, provisional = true, highlightRange = null) }
+        _uiState.update {
+            it.copy(
+                pageCount = null,
+                provisional = true,
+                highlightRange = null,
+                prevContent = null,
+                nextContent = null,
+            )
+        }
 
         paginationJob = viewModelScope.launch {
             val cached = runCatching { pageCacheRepository.load(bookId, key) }.getOrNull()
@@ -997,15 +1011,8 @@ class ReaderViewModel(
                     } else if (fullComplete) {
                         val page = currentPage.coerceIn(0, (fullIndex.pageCount - 1).coerceAtLeast(0))
                         currentPage = page
-                        val content = _uiState.value.content
-                        _uiState.update { state ->
-                            state.copy(
-                                currentPage = page,
-                                pageCount = fullIndex.pageCount,
-                                provisional = false,
-                                content = content?.copy(pageRange = fullIndex.pageRange(page)),
-                            )
-                        }
+                        // 统一经 publishContent 发布，同步刷新当前页与相邻页内容。
+                        publishContent(fullIndex, page, fullIndex.pageCount, provisional = false)
                     }
                 }
             }
@@ -1102,17 +1109,32 @@ class ReaderViewModel(
         }
     }
 
+    fun buildPageContent(page: Int): ReaderContent? = buildPageContent(activeIndex(), page)
+
+    /** 用当前生效索引构建指定页（0 基）的渲染内容，不改变当前页；越界或索引/文本未就绪返回 null。 */
+    private fun buildPageContent(index: PageIndex?, page: Int): ReaderContent? {
+        if (index == null || index.pageCount == 0) return null
+        if (page < 0 || page >= index.pageCount) return null
+        val text = fullText ?: return null
+        val layout = paragraphLayout ?: return null
+        return ReaderContent(text, paragraphs, layout, index.pageRange(page))
+    }
+
     private fun publishContent(index: PageIndex, page: Int, pageCount: Int?, provisional: Boolean) {
-        val text = fullText ?: return
-        val layout = paragraphLayout ?: return
         if (index.pageCount == 0) return
+        if (fullText == null || paragraphLayout == null) return
         val safe = page.coerceIn(0, index.pageCount - 1)
         currentPage = safe
         sessionPublished = true
-        val range = index.pageRange(safe)
+        val current = buildPageContent(index, safe) ?: return
+        val neighbors = neighborAvailability(safe, index.pageCount)
+        val prev = if (neighbors.hasPrev) buildPageContent(index, safe - 1) else null
+        val next = if (neighbors.hasNext) buildPageContent(index, safe + 1) else null
         _uiState.update { state ->
             state.copy(
-                content = ReaderContent(text, paragraphs, layout, range),
+                content = current,
+                prevContent = prev,
+                nextContent = next,
                 currentPage = safe,
                 pageCount = pageCount,
                 provisional = provisional,

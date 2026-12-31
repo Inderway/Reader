@@ -53,6 +53,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -92,7 +93,10 @@ import kotlin.math.abs
 
 private val HORIZONTAL_MARGIN = 24.dp
 private val VERTICAL_MARGIN = 44.dp
-private const val DRAG_FOLLOW = 0.7f
+private const val EDGE_DRAG_FOLLOW = 0.3f
+private val EDGE_DRAG_MAX = 32.dp
+private const val PAGE_TURN_DURATION_MS = 220
+private const val REBOUND_DURATION_MS = 160
 private const val TAP_TIMEOUT_MS = 300L
 
 @Composable
@@ -193,13 +197,15 @@ fun ReaderScreen(
         }
     }
 
-    // 跟手位移/书签下拉进度是普通状态；松手后的回弹动画放到普通协程里，pointerInput 的受限挂起作用域不能直接调用。
+    // 跟手位移/书签下拉进度是普通状态；松手后的回弹/翻页动画放到普通协程里，pointerInput 的受限挂起作用域不能直接调用。
     val animateScope = rememberCoroutineScope()
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
+    var pageAnimating by remember { mutableStateOf(false) }
     var bookmarkPullProgress by remember { mutableFloatStateOf(0f) }
     var settleJob by remember { mutableStateOf<Job?>(null) }
     var pullSettleJob by remember { mutableStateOf<Job?>(null) }
     var settingsBarHeightPx by remember { mutableIntStateOf(0) }
+    val latestState by rememberUpdatedState(state)
     // 页码进度条：点击左下页码显示；拖动圆点实时预览目标页，松手跳转后约 1.5 秒自动隐藏。
     var progressVisible by remember { mutableStateOf(false) }
     var progressTargetPage by remember { mutableStateOf<Int?>(null) }
@@ -222,6 +228,9 @@ fun ReaderScreen(
         val density = LocalDensity.current
         val contentWidthPx = with(density) { (maxWidth - HORIZONTAL_MARGIN * 2).roundToPx() }
         val contentHeightPx = with(density) { (maxHeight - VERTICAL_MARGIN * 2).roundToPx() }
+        // 整页滑动宽度 = 屏幕宽度（不是正文区域宽度），相邻页按此宽度并排定位。
+        val pageWidthPx = with(density) { maxWidth.roundToPx() }
+        val latestPageWidthPx by rememberUpdatedState(pageWidthPx)
         val fontSizePx = with(density) { state.fontSizeSp.sp.roundToPx() }
         LaunchedEffect(contentWidthPx, contentHeightPx, fontSizePx) {
             viewModel.onLayoutParamsChanged(contentWidthPx, contentHeightPx, fontSizePx)
@@ -231,22 +240,52 @@ fun ReaderScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(theme.backgroundColor)
-                .graphicsLayer { translationX = dragOffsetX }
                 .pointerInput(viewModel) {
                     val minDrag = 8.dp.toPx()
                     val swipeDistance = 24.dp.toPx()
                     val flingVelocity = 200.dp.toPx()
                     val bookmarkThreshold = 80.dp.toPx()
+                    val edgeMax = EDGE_DRAG_MAX.toPx()
 
-                    fun settleHorizontal() {
+                    fun settleHorizontalBack() {
+                        if (dragOffsetX == 0f) {
+                            pageAnimating = false
+                            return
+                        }
+                        pageAnimating = true
                         settleJob?.cancel()
-                        if (dragOffsetX == 0f) return
                         settleJob = animateScope.launch {
-                            animate(
-                                initialValue = dragOffsetX,
-                                targetValue = 0f,
-                                animationSpec = tween(160),
-                            ) { value, _ -> dragOffsetX = value }
+                            try {
+                                animate(
+                                    initialValue = dragOffsetX,
+                                    targetValue = 0f,
+                                    animationSpec = tween(REBOUND_DURATION_MS),
+                                ) { value, _ -> dragOffsetX = value }
+                                dragOffsetX = 0f
+                            } finally {
+                                pageAnimating = false
+                            }
+                        }
+                    }
+
+                    fun turnPageAnimated(direction: Int) {
+                        // direction < 0：下一页，页面条左移；direction > 0：上一页，页面条右移。
+                        val target = if (direction < 0) -latestPageWidthPx.toFloat() else latestPageWidthPx.toFloat()
+                        pageAnimating = true
+                        settleJob?.cancel()
+                        settleJob = animateScope.launch {
+                            try {
+                                animate(
+                                    initialValue = dragOffsetX,
+                                    targetValue = target,
+                                    animationSpec = tween(PAGE_TURN_DURATION_MS),
+                                ) { value, _ -> dragOffsetX = value }
+                                // 同一调用栈内先复位位移、再提交翻页：两处状态同帧生效，避免闪一下旧页。
+                                dragOffsetX = 0f
+                                if (direction < 0) viewModel.nextPage() else viewModel.prevPage()
+                            } finally {
+                                pageAnimating = false
+                            }
                         }
                     }
 
@@ -270,6 +309,7 @@ fun ReaderScreen(
                         var dy = 0f
                         var dragging = false
                         var horizontalDrag = false
+                        var horizontalIgnored = false
                         var pointerLost = false
                         var upChange: PointerInputChange? = null
 
@@ -290,12 +330,30 @@ fun ReaderScreen(
                             if (!dragging && dx * dx + dy * dy > minDrag * minDrag) {
                                 dragging = true
                                 horizontalDrag = abs(dx) > abs(dy)
-                                // 新手势开始时取消上一轮还没结束的回弹动画，避免和跟手值打架。
-                                if (horizontalDrag) settleJob?.cancel() else pullSettleJob?.cancel()
+                                if (horizontalDrag) {
+                                    // 翻页动画进行中忽略新的横向翻页手势（单击/书签下拉仍按原逻辑处理）。
+                                    horizontalIgnored = pageAnimating
+                                } else {
+                                    // 新手势开始时取消上一轮还没结束的书签回弹，避免和跟手值打架。
+                                    pullSettleJob?.cancel()
+                                }
                             }
                             if (dragging) {
                                 if (horizontalDrag) {
-                                    dragOffsetX = dx * DRAG_FOLLOW
+                                    if (!horizontalIgnored && !pageAnimating) {
+                                        val neighborAvailable = when {
+                                            dx < 0f -> latestState.nextContent != null
+                                            dx > 0f -> latestState.prevContent != null
+                                            else -> false
+                                        }
+                                        dragOffsetX = if (neighborAvailable) {
+                                            // 相邻页可用：当前页与相邻页并排整条 1:1 跟手（移门式滑动）。
+                                            dx
+                                        } else {
+                                            // 首页/末页/相邻页暂不可用：仅轻微跟手并限制上限。
+                                            (dx * EDGE_DRAG_FOLLOW).coerceIn(-edgeMax, edgeMax)
+                                        }
+                                    }
                                 } else if (dy > 0f) {
                                     bookmarkPullProgress = (dy / bookmarkThreshold).coerceIn(0f, 1.2f)
                                 }
@@ -304,7 +362,7 @@ fun ReaderScreen(
                         }
 
                         if (pointerLost) {
-                            settleHorizontal()
+                            if (!horizontalIgnored && !pageAnimating && dragOffsetX != 0f) settleHorizontalBack()
                             settleBookmarkPull()
                             return@awaitEachGesture
                         }
@@ -318,27 +376,71 @@ fun ReaderScreen(
                             return@awaitEachGesture
                         }
                         if (horizontalDrag && abs(dx) > abs(dy)) {
-                            val velocityX = tracker.calculateVelocity().x
-                            val passed = abs(dx) >= swipeDistance || abs(velocityX) >= flingVelocity
-                            if (passed) {
-                                if (dx < 0f) viewModel.nextPage() else viewModel.prevPage()
+                            if (!horizontalIgnored && !pageAnimating) {
+                                val velocityX = tracker.calculateVelocity().x
+                                val passed = abs(dx) >= swipeDistance || abs(velocityX) >= flingVelocity
+                                val direction = if (dx < 0f) -1 else 1
+                                val neighborAvailable = if (direction < 0) {
+                                    latestState.nextContent != null
+                                } else {
+                                    latestState.prevContent != null
+                                }
+                                if (neighborAvailable) {
+                                    if (passed) {
+                                        // 达到阈值且相邻页存在：滑到整页宽度（220ms），动画结束后再提交翻页。
+                                        turnPageAnimated(direction)
+                                    } else {
+                                        settleHorizontalBack()
+                                    }
+                                } else {
+                                    // 首页/末页或相邻页暂不可用：不滑动，保留到头提示/挂起逻辑，轻微回弹。
+                                    if (passed) {
+                                        if (direction < 0) viewModel.nextPage() else viewModel.prevPage()
+                                    }
+                                    settleHorizontalBack()
+                                }
                             }
                         } else if (abs(dy) > abs(dx) && dy >= bookmarkThreshold) {
                             viewModel.toggleBookmark()
+                            if (!horizontalIgnored && !pageAnimating && dragOffsetX != 0f) settleHorizontalBack()
+                        } else if (horizontalDrag && !horizontalIgnored && !pageAnimating && dragOffsetX != 0f) {
+                            settleHorizontalBack()
                         }
-                        settleHorizontal()
                         settleBookmarkPull()
                     }
                 },
         ) {
             val content = state.content
+            val prevContent = state.prevContent
+            val nextContent = state.nextContent
+            // 只有页面条随手指/动画平移；四角信息留在手势 Box 内保持固定。
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = HORIZONTAL_MARGIN, vertical = VERTICAL_MARGIN),
+                    .graphicsLayer { translationX = dragOffsetX },
             ) {
+                if (prevContent != null) {
+                    ReaderPageLayer(
+                        content = prevContent,
+                        theme = theme,
+                        highlightRange = null,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { translationX = -pageWidthPx.toFloat() },
+                    )
+                }
+                if (nextContent != null) {
+                    ReaderPageLayer(
+                        content = nextContent,
+                        theme = theme,
+                        highlightRange = null,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { translationX = pageWidthPx.toFloat() },
+                    )
+                }
                 if (content != null) {
-                    ReaderCanvas(
+                    ReaderPageLayer(
                         content = content,
                         theme = theme,
                         highlightRange = state.highlightRange,
@@ -543,6 +645,25 @@ fun ReaderScreen(
         if (busyText != null) {
             ReaderBusyOverlay(text = busyText, theme = theme)
         }
+    }
+}
+
+@Composable
+private fun ReaderPageLayer(
+    content: ReaderContent,
+    theme: Theme,
+    highlightRange: IntRange?,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier.padding(horizontal = HORIZONTAL_MARGIN, vertical = VERTICAL_MARGIN),
+    ) {
+        ReaderCanvas(
+            content = content,
+            theme = theme,
+            highlightRange = highlightRange,
+            modifier = Modifier.fillMaxSize(),
+        )
     }
 }
 
