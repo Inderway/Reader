@@ -1,16 +1,15 @@
 package com.atoz.reader.domain.text
 
+/**
+ * 段落切分：每个非空行自成一自然段，段落之间由排版统一加段间距。
+ * 空行（只含空白字符的行）只作分隔，自身不属于任何段落。
+ */
 object ParagraphSplitter {
 
-    /**
-     * 返回每个段落在全文中的字符区间（闭区间），含段落内换行，不含段落分隔空行。
-     * 空行（连续 ≥ 2 个换行，或只含空白字符的行）切段；单个换行留在段内。
-     */
+    /** 返回每个段落在全文中的字符区间（闭区间），不含行尾换行符。 */
     fun split(text: CharSequence): List<IntRange> {
         val length = text.length
         val ranges = ArrayList<IntRange>()
-        var paragraphStart = -1
-        var paragraphEnd = -1
         var lineStart = 0
 
         while (true) {
@@ -25,24 +24,12 @@ object ParagraphSplitter {
                 else -> lineEnd + 1
             }
 
-            if (isBlankLine(text, lineStart, lineEnd)) {
-                if (paragraphStart >= 0) {
-                    ranges.add(paragraphStart until paragraphEnd)
-                    paragraphStart = -1
-                }
-            } else {
-                if (paragraphStart < 0) {
-                    paragraphStart = lineStart
-                }
-                paragraphEnd = lineEnd
+            if (!isBlankLine(text, lineStart, lineEnd)) {
+                ranges.add(lineStart until lineEnd)
             }
 
             if (!hasTerminator) break
             lineStart = nextLineStart
-        }
-
-        if (paragraphStart >= 0) {
-            ranges.add(paragraphStart until paragraphEnd)
         }
         return ranges
     }

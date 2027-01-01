@@ -22,13 +22,15 @@ class ParagraphSplitterTest {
     }
 
     @Test
-    fun singleNewlineStaysInsideParagraph() {
+    fun singleNewlineSeparatesParagraphs() {
         val text = "第一行\n第二行"
         val ranges = ParagraphSplitter.split(text)
-        assertEquals(1, ranges.size)
+        assertEquals(2, ranges.size)
         assertEquals(0, ranges[0].first)
-        assertEquals(text.length - 1, ranges[0].last)
-        assertEquals(listOf(text), splits(text))
+        assertEquals(2, ranges[0].last)
+        assertEquals(4, ranges[1].first)
+        assertEquals(text.length - 1, ranges[1].last)
+        assertEquals(listOf("第一行", "第二行"), splits(text))
     }
 
     @Test
@@ -70,19 +72,29 @@ class ParagraphSplitterTest {
 
     @Test
     fun crlfIsTreatedAsSingleNewline() {
-        assertEquals(listOf("a\r\nb"), splits("a\r\nb"))
+        assertEquals(listOf("a", "b"), splits("a\r\nb"))
 
         val text = "a\r\nb\r\n\r\nc"
         val ranges = ParagraphSplitter.split(text)
-        assertEquals(2, ranges.size)
-        assertEquals("a\r\nb", text.substring(ranges[0].first, ranges[0].last + 1))
-        assertEquals("c", text.substring(ranges[1].first, ranges[1].last + 1))
+        assertEquals(3, ranges.size)
+        assertEquals("a", text.substring(ranges[0].first, ranges[0].last + 1))
+        assertEquals("b", text.substring(ranges[1].first, ranges[1].last + 1))
+        assertEquals("c", text.substring(ranges[2].first, ranges[2].last + 1))
     }
 
     @Test
     fun loneCrIsAlsoANewline() {
         val text = "a\r\rb"
         assertEquals(listOf("a", "b"), splits(text))
+    }
+
+    @Test
+    fun lastLineWithoutTerminatorKeepsItsLastCharacter() {
+        val text = "甲\n乙丙"
+        val ranges = ParagraphSplitter.split(text)
+        assertEquals(2, ranges.size)
+        assertEquals(text.length - 1, ranges[1].last)
+        assertEquals(listOf("甲", "乙丙"), splits(text))
     }
 
     @Test

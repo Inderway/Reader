@@ -2,12 +2,12 @@ package com.atoz.reader.domain.paginate
 
 object LayoutKey {
     const val LINE_HEIGHT_RATIO = 1.5f
-    // 段间额外空隙 = 0.9 × 字号。
-    const val PARA_GAP_RATIO = 0.9f
+    // 段间额外空隙 = 0.75 × 字号：段落间距（上一段末行到下一段首行）= 1.5 倍行距。
+    const val PARA_GAP_RATIO = 0.75f
     const val DEFAULT_FONT_ID = "SourceHanSansCN-Medium"
 
     /** 分页算法变更时递增，使旧布局键的缓存失效。 */
-    const val PAGINATOR_VERSION = 1
+    const val PAGINATOR_VERSION = 2
 
     /** 主题不进布局键：换主题只换颜色，不需要重新分页。 */
     fun of(
