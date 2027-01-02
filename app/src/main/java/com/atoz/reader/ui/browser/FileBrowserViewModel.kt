@@ -20,6 +20,9 @@ data class BrowserEntry(val path: String, val name: String)
 
 data class BrowserCrumb(val name: String, val path: String)
 
+// 本地导入前的确认项；勾选状态每次打开都重置，不记忆上次选择。
+data class ImportConfirm(val paths: List<String>, val withDirectoryInfo: Boolean = false)
+
 data class FileBrowserUiState(
     val hasPermission: Boolean = false,
     val currentDir: String = "",
@@ -29,6 +32,7 @@ data class FileBrowserUiState(
     val selectedPaths: Set<String> = emptySet(),
     val submitting: Boolean = false,
     val conflictTitle: String? = null,
+    val importConfirm: ImportConfirm? = null,
 ) {
     val allCurrentSelected: Boolean
         get() = files.isNotEmpty() && files.all { it.path in selectedPaths }
@@ -122,7 +126,8 @@ class FileBrowserViewModel(
         when (val currentMode = mode) {
             FileBrowserMode.AddBooks -> {
                 if (!state.canConfirm) return
-                submitAddBooks(state.selectedPaths.toList())
+                // 先弹确认框询问是否导入目录信息，默认不勾选，用户确认后再真正加入书架。
+                _uiState.update { it.copy(importConfirm = ImportConfirm(it.selectedPaths.toList())) }
             }
 
             is FileBrowserMode.Relocate -> {
@@ -146,6 +151,26 @@ class FileBrowserViewModel(
     fun acknowledgeConflict() {
         _uiState.update { it.copy(conflictTitle = null) }
         _finished.value = ""
+    }
+
+    /** 只更新导入确认框里的勾选状态。 */
+    fun setImportDirectoryInfo(checked: Boolean) {
+        _uiState.update { state ->
+            val pending = state.importConfirm ?: return@update state
+            state.copy(importConfirm = pending.copy(withDirectoryInfo = checked))
+        }
+    }
+
+    /** 确认导入：取出待确认项并关闭弹窗，按勾选结果决定是否按父文件夹归类。 */
+    fun confirmImport() {
+        val pending = _uiState.value.importConfirm ?: return
+        _uiState.update { it.copy(importConfirm = null) }
+        submitAddBooks(pending.paths, groupByParentFolder = pending.withDirectoryInfo)
+    }
+
+    /** 取消导入：仅关闭确认框，不清空已勾选文件。 */
+    fun dismissImport() {
+        _uiState.update { it.copy(importConfirm = null) }
     }
 
     private fun checkPermission() {
@@ -182,17 +207,19 @@ class FileBrowserViewModel(
                 currentDir = normalized,
                 breadcrumbs = FileAccess.breadcrumbs(normalized).map { BrowserCrumb(it.name, it.path) },
                 directories = listing.directories.map { BrowserEntry(it.absolutePath, it.name) },
-                files = listing.txtFiles.map { BrowserEntry(it.absolutePath, it.name) },
+                files = listing.bookFiles.map { BrowserEntry(it.absolutePath, it.name) },
             )
         }
         return true
     }
 
-    private fun submitAddBooks(paths: List<String>) {
+    private fun submitAddBooks(paths: List<String>, groupByParentFolder: Boolean) {
         if (_uiState.value.submitting) return
         _uiState.update { it.copy(submitting = true) }
         viewModelScope.launch {
-            val result = runCatching { bookRepository.addBooks(paths) }.getOrNull()
+            val result = runCatching {
+                bookRepository.addBooks(paths, groupByParentFolder = groupByParentFolder)
+            }.getOrNull()
             if (result == null) {
                 _uiState.update { it.copy(submitting = false) }
                 _message.value = "加入书架失败，请重试"
@@ -201,6 +228,9 @@ class FileBrowserViewModel(
             val parts = mutableListOf<String>()
             if (result.added.isNotEmpty()) {
                 parts += "已加入 ${result.added.size} 本"
+            }
+            if (result.createdFolders.isNotEmpty()) {
+                parts += "新建文件夹 ${result.createdFolders.size} 个"
             }
             if (result.skipped.isNotEmpty()) {
                 parts += result.skipped.joinToString("、") { "《${it.title}》已在书架" }

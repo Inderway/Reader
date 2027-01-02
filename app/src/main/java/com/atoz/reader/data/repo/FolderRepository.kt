@@ -4,6 +4,7 @@ import androidx.room.withTransaction
 import com.atoz.reader.core.AppDispatchers
 import com.atoz.reader.data.db.AppDatabase
 import com.atoz.reader.data.db.entity.FolderEntity
+import com.atoz.reader.data.fs.CoverStore
 import com.atoz.reader.domain.shelf.ShelfArrangement
 import com.atoz.reader.domain.shelf.ShelfKind
 import kotlinx.coroutines.flow.Flow
@@ -13,6 +14,7 @@ class FolderRepository(
     private val database: AppDatabase,
     private val dispatchers: AppDispatchers,
     private val backupStore: BackupStore,
+    private val coverStore: CoverStore? = null,
 ) {
     private val folderDao = database.folderDao()
     private val bookDao = database.bookDao()
@@ -103,7 +105,7 @@ class FolderRepository(
                 for (folderId in distinct) {
                     for (book in bookDao.getByFolder(folderId)) {
                         paths += book.path
-                        cleanBookRows(database, book.id, backupStore)
+                        cleanBookRows(database, book.id, backupStore, coverStore)
                         bookDao.deleteById(book.id)
                     }
                     folderDao.deleteById(folderId)

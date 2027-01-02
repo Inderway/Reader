@@ -11,6 +11,6 @@ sealed interface FileBrowserMode {
     data object AddBooks : FileBrowserMode
     data class Relocate(val bookId: Long, val bookTitle: String) : FileBrowserMode
 
-    /** 仅选择目录（隔空传书无上次文件夹时使用），不列出 txt 文件。 */
+    /** 仅选择目录（隔空传书无上次文件夹时使用），不列出图书文件。 */
     data object PickFolder : FileBrowserMode
 }

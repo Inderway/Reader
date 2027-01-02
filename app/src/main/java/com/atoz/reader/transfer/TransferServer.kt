@@ -16,8 +16,8 @@ data class UploadedFileInfo(
 
 /**
  * 清洗上传文件名（服务端强制）：
- * 只取路径最后一段（同时处理 / 与 \），拒绝空名、"."、".."、含 ".."、控制字符、非 .txt；
- * 主干按 200 字符以内且 UTF-8 字节数受控截断；最终名统一以小写 .txt 结尾。
+ * 只取路径最后一段（同时处理 / 与 \），拒绝空名、"."、".."、含 ".."、控制字符、非 .txt/.epub；
+ * 主干按 200 字符以内且 UTF-8 字节数受控截断；扩展名统一转为小写（保留 .txt 或 .epub）。
  */
 internal fun sanitizeUploadFileName(rawName: String, maxLength: Int = TransferServer.MAX_FILENAME_LENGTH): String? {
     if (rawName.isEmpty()) return null
@@ -27,17 +27,16 @@ internal fun sanitizeUploadFileName(rawName: String, maxLength: Int = TransferSe
     if (base.any { it < ' ' || it == '\u007f' }) return null
     val dot = base.lastIndexOf('.')
     if (dot <= 0) return null
-    val extension = base.substring(dot + 1)
-    if (!extension.equals("txt", ignoreCase = true)) return null
+    val extension = base.substring(dot + 1).lowercase()
+    if (extension != "txt" && extension != "epub") return null
     val rawStem = base.substring(0, dot).trim()
     if (rawStem.isEmpty() || rawStem == "." || rawStem == ".." || rawStem.contains("..")) return null
-    val maxCodePoints = maxLength.coerceAtLeast(8) - EXTENSION.length
+    val suffix = ".$extension"
+    val maxCodePoints = maxLength.coerceAtLeast(8) - suffix.length
     val stem = truncateStem(rawStem, maxCodePoints)
     if (stem.isEmpty()) return null
-    return stem + EXTENSION
+    return stem + suffix
 }
-
-private const val EXTENSION = ".txt"
 private const val MAX_STEM_UTF8_BYTES = 200
 
 private fun truncateStem(stem: String, maxCodePoints: Int): String {
@@ -103,7 +102,7 @@ class TransferServer(
         val rawName = session.parameters["name"]?.firstOrNull()
             ?: return uploadError(Response.Status.BAD_REQUEST, "缺少文件名参数")
         val safeName = sanitizeUploadFileName(rawName, maxFilenameLength)
-            ?: return uploadError(Response.Status.BAD_REQUEST, "文件名不合法或不是 .txt 文件")
+            ?: return uploadError(Response.Status.BAD_REQUEST, "文件名不合法或不是 .txt / .epub 文件")
         val lengthHeader = findHeader(session, "content-length")
         val contentLength = lengthHeader?.trim()?.toLongOrNull()
             ?: return uploadError(Response.Status.LENGTH_REQUIRED, "缺少 Content-Length")
@@ -119,7 +118,7 @@ class TransferServer(
         val canonicalDir = runCatching { targetDir.canonicalFile }.getOrNull()
             ?: return uploadError(Response.Status.INTERNAL_ERROR, "目标目录不可用")
 
-        // 预留临时文件（先创建 .part）：同名多上传时在锁内依次占用 名称.txt、名称(1).txt… 的 .part。
+        // 预留临时文件（先创建 .part）：同名多上传时在锁内依次占用 名称.txt/.epub、名称(1).txt/.epub… 的 .part。
         val reservation = reservePartFile(canonicalDir, safeName)
             ?: return uploadError(Response.Status.INTERNAL_ERROR, "无法创建目标文件")
         val partFile = reservation.partFile

@@ -6,11 +6,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.Settings
+import com.atoz.reader.domain.shelf.ParentFolderNaming
 import java.io.File
 
 object FileAccess {
     const val DEFAULT_DIR = "/storage/emulated/0"
     private const val TXT_EXTENSION = "txt"
+    private const val EPUB_EXTENSION = "epub"
 
     fun hasAllFilesAccess(): Boolean = Environment.isExternalStorageManager()
 
@@ -36,8 +38,20 @@ object FileAccess {
     fun normalizePath(path: String): String =
         runCatching { File(path).canonicalPath }.getOrDefault(File(path).absolutePath)
 
+    /** 本地导入时用于书架归类的父文件夹名；取不到外部存储根目录时按空集合兜底。 */
+    fun shelfParentFolderName(path: String): String? {
+        val storageRoots = runCatching { setOf(Environment.getExternalStorageDirectory().path) }
+            .getOrDefault(emptySet())
+        return ParentFolderNaming.shelfFolderNameFor(path, storageRoots)
+    }
+
     fun isTxtFile(file: File): Boolean =
         file.isFile && file.extension.equals(TXT_EXTENSION, ignoreCase = true)
+
+    fun isEpubFile(file: File): Boolean =
+        file.isFile && file.extension.equals(EPUB_EXTENSION, ignoreCase = true)
+
+    fun isBookFile(file: File): Boolean = isTxtFile(file) || isEpubFile(file)
 
     fun titleFromFile(file: File): String =
         file.nameWithoutExtension.ifBlank { file.name }.trim()
@@ -61,10 +75,10 @@ object FileAccess {
         val directories = children
             .filter { it.isDirectory }
             .sortedBy { it.name.lowercase() }
-        val txtFiles = children
-            .filter { isTxtFile(it) }
+        val bookFiles = children
+            .filter { isBookFile(it) }
             .sortedBy { it.name.lowercase() }
-        return DirListing(directories, txtFiles)
+        return DirListing(directories, bookFiles)
     }
 
     fun breadcrumbs(path: String): List<Breadcrumb> {
@@ -82,7 +96,8 @@ object FileAccess {
 
 data class DirListing(
     val directories: List<File>,
-    val txtFiles: List<File>,
+    /** 目录下的图书文件（.txt 与 .epub）。 */
+    val bookFiles: List<File>,
 )
 
 data class Breadcrumb(

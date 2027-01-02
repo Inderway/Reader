@@ -51,6 +51,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -59,6 +60,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.pointerInput
@@ -424,6 +426,7 @@ fun ReaderScreen(
                         content = prevContent,
                         theme = theme,
                         highlightRange = null,
+                        loadImages = viewModel::loadPageImages,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { translationX = -pageWidthPx.toFloat() },
@@ -434,6 +437,7 @@ fun ReaderScreen(
                         content = nextContent,
                         theme = theme,
                         highlightRange = null,
+                        loadImages = viewModel::loadPageImages,
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { translationX = pageWidthPx.toFloat() },
@@ -444,6 +448,7 @@ fun ReaderScreen(
                         content = content,
                         theme = theme,
                         highlightRange = state.highlightRange,
+                        loadImages = viewModel::loadPageImages,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else {
@@ -493,11 +498,16 @@ fun ReaderScreen(
             }
         }
 
-        // 左下页码与进度条放在手势 Box 之外的兄弟覆盖层，点击/拖动不会触发翻页、书签或单击手势。
+        // 左下页码、进度条按钮与进度条面板放在手势 Box 之外的兄弟覆盖层，点击/拖动不会触发翻页、书签或单击手势。
         if (state.content != null) {
             val cornerPageCount = state.pageCount
             val progressReady = cornerPageCount != null && !state.provisional
             val cornerColor = theme.textColor.copy(alpha = 0.6f)
+            val progressFraction = if (cornerPageCount != null && !state.provisional) {
+                pageProgressFraction(state.currentPage, cornerPageCount)
+            } else {
+                0f
+            }
             LaunchedEffect(progressReady) {
                 if (!progressReady) {
                     progressAutoHideJob?.cancel()
@@ -517,22 +527,32 @@ fun ReaderScreen(
                 fontSize = 11.sp,
                 modifier = Modifier
                     .align(Alignment.BottomStart)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        if (progressReady) {
-                            progressAutoHideJob?.cancel()
-                            progressAutoHideJob = null
-                            progressTargetPage = null
-                            progressVisible = !progressVisible
-                        }
-                    }
                     .padding(start = HORIZONTAL_MARGIN, bottom = 14.dp),
             )
-            if (progressReady && progressVisible) {
+            // 正文正下方的进度条按钮：点击展开/收起进度条面板。
+            ProgressButton(
+                fraction = progressFraction,
+                enabled = progressReady,
+                active = progressVisible,
+                theme = theme,
+                onClick = {
+                    progressAutoHideJob?.cancel()
+                    progressAutoHideJob = null
+                    progressTargetPage = null
+                    progressVisible = !progressVisible
+                },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 4.dp),
+            )
+            AnimatedVisibility(
+                visible = progressReady && progressVisible,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier.align(Alignment.BottomCenter),
+            ) {
                 PageProgressBar(
-                    pageCount = cornerPageCount,
+                    pageCount = cornerPageCount ?: 1,
                     currentPage = state.currentPage,
                     targetPage = progressTargetPage,
                     theme = theme,
@@ -551,7 +571,6 @@ fun ReaderScreen(
                             progressTargetPage = null
                         }
                     },
-                    modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
         }
@@ -653,6 +672,7 @@ private fun ReaderPageLayer(
     content: ReaderContent,
     theme: Theme,
     highlightRange: IntRange?,
+    loadImages: suspend (List<Int>) -> Map<Int, ImageBitmap>,
     modifier: Modifier = Modifier,
 ) {
     Box(
@@ -662,6 +682,7 @@ private fun ReaderPageLayer(
             content = content,
             theme = theme,
             highlightRange = highlightRange,
+            loadImages = loadImages,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -672,6 +693,7 @@ private fun ReaderCanvas(
     content: ReaderContent,
     theme: Theme,
     highlightRange: IntRange?,
+    loadImages: suspend (List<Int>) -> Map<Int, ImageBitmap>,
     modifier: Modifier = Modifier,
 ) {
     val paint = remember(content.paragraphLayout, theme.text) {
@@ -686,6 +708,17 @@ private fun ReaderCanvas(
             style = Paint.Style.FILL
         }
     }
+    // 当前页与相邻页各自预取本页范围内的图片；没有图片的书 offsets 为空，不触发任何解码。
+    val imageOffsets = remember(content.pageRange, content.paragraphLayout) {
+        content.paragraphLayout.imageOffsetsIn(content.pageRange)
+    }
+    val pageImages by produceState<Map<Int, ImageBitmap>>(
+        initialValue = emptyMap(),
+        key1 = content.pageRange,
+        key2 = content.paragraphLayout,
+    ) {
+        value = if (imageOffsets.isEmpty()) emptyMap() else loadImages(imageOffsets)
+    }
     Canvas(modifier = modifier) {
         PageRenderer.drawPage(
             drawScope = this,
@@ -696,6 +729,9 @@ private fun ReaderCanvas(
             paint = paint,
             highlightRange = highlightRange,
             highlightPaint = highlightPaint,
+            images = pageImages,
+            placeholderPanelColor = theme.panel.toInt(),
+            placeholderTextColor = theme.text.toInt(),
         )
     }
 }

@@ -3,11 +3,15 @@ package com.atoz.reader.ui.reader
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.text.TextPaint
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.atoz.reader.core.AppDispatchers
 import com.atoz.reader.data.db.entity.BookEntity
 import com.atoz.reader.data.db.entity.BookmarkEntity
+import com.atoz.reader.data.fs.EpubLoader
 import com.atoz.reader.data.fs.FileAccess
 import com.atoz.reader.data.fs.TextLoader
 import com.atoz.reader.data.repo.BookRepository
@@ -18,6 +22,8 @@ import com.atoz.reader.data.repo.SearchRepository
 import com.atoz.reader.data.repo.SettingsRepository
 import com.atoz.reader.data.repo.TocRepository
 import com.atoz.reader.domain.model.ReaderThemes
+import com.atoz.reader.domain.epub.EpubDocument
+import com.atoz.reader.domain.epub.EpubImageRef
 import com.atoz.reader.domain.model.Theme
 import com.atoz.reader.domain.model.TocItem
 import com.atoz.reader.domain.paginate.AnchorLocator
@@ -25,6 +31,7 @@ import com.atoz.reader.domain.paginate.LayoutKey
 import com.atoz.reader.domain.paginate.PageIndex
 import com.atoz.reader.domain.paginate.PaginateChunk
 import com.atoz.reader.domain.paginate.Paginator
+import com.atoz.reader.domain.paginate.fitImageBlock
 import com.atoz.reader.domain.paginate.neighborAvailability
 import com.atoz.reader.domain.replace.ReplaceEngine
 import com.atoz.reader.domain.replace.TransactionManager
@@ -52,6 +59,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.yield
 import java.io.File
 import java.nio.charset.Charset
+import java.util.zip.ZipFile
 import kotlin.math.roundToInt
 
 enum class PanelTab(val label: String) {
@@ -83,6 +91,8 @@ data class ReaderContent(
 data class ReaderUiState(
     val bookTitle: String = "",
     val encoding: String = "",
+    /** 当前书是否为 EPUB（隐藏替换/回滚/编码入口，并启用图片块加载）。 */
+    val isEpub: Boolean = false,
     val loading: Boolean = true,
     val content: ReaderContent? = null,
     /** 上一页 / 下一页内容，仅用于翻页滑动动画的相邻页并排渲染；越界或不可用时为 null。 */
@@ -154,6 +164,18 @@ class ReaderViewModel(
     private var paragraphs: List<IntRange> = emptyList()
     private var textLoaded = false
     private var leftReader = false
+
+    // EPUB 状态：全文偏移 → 图片引用、图片原始尺寸（null 表示无法解码，如 SVG）、自带目录、以及按当前布局算出的图片块尺寸。
+    private var isEpub = false
+    private var epubImages: Map<Int, EpubImageRef> = emptyMap()
+    private var epubImageSizes: Map<Int, Pair<Int, Int>?> = emptyMap()
+    private var epubToc: List<TocItem> = emptyList()
+    private var imageBlocks: Map<Int, IntSize> = emptyMap()
+
+    // 已解码图片的位图 LRU：按估算字节数（宽 × 高 × 4）限制在约 40MB；换布局时清空。
+    private val imageCacheLock = Any()
+    private val imageCache = LinkedHashMap<Int, ImageBitmap>(16, 0.75f, true)
+    private var imageCacheBytes = 0L
 
     private var contentWidthPx = 0
     private var contentHeightPx = 0
@@ -245,7 +267,15 @@ class ReaderViewModel(
     }
 
     fun toggleReplacePanel() {
+        if (rejectIfEpub()) return
         _uiState.update { it.copy(replaceExpanded = !it.replaceExpanded) }
+    }
+
+    /** EPUB 只读：替换/回滚/转码入口对 EPUB 全部禁用，即使被调用也直接返回并轻提示，绝不写文件。 */
+    private fun rejectIfEpub(): Boolean {
+        if (!isEpub) return false
+        _hints.tryEmit("EPUB 不支持该操作")
+        return true
     }
 
     fun setTheme(themeId: String) {
@@ -388,6 +418,7 @@ class ReaderViewModel(
     }
 
     fun onEncodingClick() {
+        if (rejectIfEpub()) return
         if (_uiState.value.busyMessage != null) return
         _uiState.update { it.copy(encodingDialog = EncodingDialog.Picker) }
     }
@@ -398,6 +429,7 @@ class ReaderViewModel(
     }
 
     fun chooseEncodingForPreview(charsetName: String) {
+        if (rejectIfEpub()) return
         if (_uiState.value.busyMessage != null) return
         previewJob?.cancel()
         _uiState.update { it.copy(encodingDialog = EncodingDialog.Loading(charsetName)) }
@@ -420,6 +452,7 @@ class ReaderViewModel(
     }
 
     fun confirmEncodingConvert() {
+        if (rejectIfEpub()) return
         val preview = _uiState.value.encodingDialog as? EncodingDialog.Preview ?: return
         if (_uiState.value.busyMessage != null) return
         val charset = runCatching { Charset.forName(preview.charsetName) }.getOrNull()
@@ -455,6 +488,7 @@ class ReaderViewModel(
     }
 
     fun onReplaceAllClick() {
+        if (rejectIfEpub()) return
         if (_uiState.value.busyMessage != null) return
         val state = _uiState.value
         val query = state.searchQuery
@@ -494,6 +528,7 @@ class ReaderViewModel(
     }
 
     fun confirmReplace() {
+        if (rejectIfEpub()) return
         val confirm = _uiState.value.replaceConfirm ?: return
         _uiState.update { it.copy(replaceConfirm = null) }
         if (_uiState.value.busyMessage != null) return
@@ -527,6 +562,7 @@ class ReaderViewModel(
     }
 
     fun rollbackLast() {
+        if (rejectIfEpub()) return
         if (_uiState.value.busyMessage != null) return
         prepareForTextMutation()
         _uiState.update { it.copy(busyMessage = "正在回滚…") }
@@ -584,6 +620,10 @@ class ReaderViewModel(
     }
 
     private suspend fun refreshRollbackState() {
+        if (isEpub) {
+            _uiState.update { it.copy(canRollback = false) }
+            return
+        }
         val available = runCatching { transactionManager.refreshRollbackAvailability(bookId) }
             .getOrDefault(false)
         _uiState.update { it.copy(canRollback = available) }
@@ -705,20 +745,58 @@ class ReaderViewModel(
             _uiState.update { it.copy(bookTitle = loaded.title, encoding = loaded.encoding) }
 
             val file = File(loaded.path)
+            val epub = FileAccess.isEpubFile(file)
+            isEpub = epub
             val fileData = withContext(dispatchers.io) {
                 if (!FileAccess.isReadableFile(file)) {
                     null
+                } else if (epub) {
+                    val document = runCatching { EpubLoader.load(file) }.getOrNull()
+                    val sizes: Map<Int, Pair<Int, Int>?> = if (document == null) {
+                        emptyMap()
+                    } else {
+                        runCatching {
+                            ZipFile(file).use { zip ->
+                                val entrySizes = HashMap<String, Pair<Int, Int>?>()
+                                val result = HashMap<Int, Pair<Int, Int>?>()
+                                for (image in document.images) {
+                                    result[image.offset] = entrySizes.getOrPut(image.entryName) {
+                                        EpubLoader.imageSize(zip, image.entryName)
+                                    }
+                                }
+                                result
+                            }
+                        }.getOrNull() ?: emptyMap()
+                    }
+                    LoadedFile(
+                        size = file.length(),
+                        lastModified = file.lastModified(),
+                        text = document?.text,
+                        epub = document,
+                        imageSizes = sizes,
+                    )
                 } else {
                     LoadedFile(
                         size = file.length(),
                         lastModified = file.lastModified(),
                         text = runCatching { TextLoader.load(file, Charset.forName(loaded.encoding)) }.getOrNull(),
+                        epub = null,
+                        imageSizes = emptyMap(),
                     )
                 }
             }
-            if (fileData == null || fileData.text == null) {
+            if (fileData == null) {
                 bookRepository.refreshMissing()
                 failAndExit("《${loaded.title}》的文件不可读或不存在")
+                return@launch
+            }
+            if (fileData.text == null) {
+                if (epub) {
+                    failAndExit("《${loaded.title}》不是可读的 EPUB（文件损坏或受保护）")
+                } else {
+                    bookRepository.refreshMissing()
+                    failAndExit("《${loaded.title}》的文件不可读或不存在")
+                }
                 return@launch
             }
             val effective = if (fileData.size != loaded.fileSize || fileData.lastModified != loaded.lastModified) {
@@ -732,13 +810,17 @@ class ReaderViewModel(
 
             val text = fileData.text
             val split = withContext(dispatchers.default) { ParagraphSplitter.split(text) }
+            val document = fileData.epub
             fullText = text
             textSource = MemoryTextSource(text)
             paragraphs = split
+            epubImages = document?.images?.associateBy { it.offset } ?: emptyMap()
+            epubImageSizes = if (document != null) fileData.imageSizes else emptyMap()
+            epubToc = document?.toc ?: emptyList()
             // 初始锚点取上次记住的阅读位置（当前页首行偏移）；之后只有显式翻页/跳转才改它。
             anchorOffset = AnchorLocator.clampAnchor(effective.anchor, text.length)
             textLoaded = true
-            _uiState.update { it.copy(loading = false) }
+            _uiState.update { it.copy(loading = false, isEpub = epub) }
             viewModelScope.launch { refreshRollbackState() }
             loadToc(effective.fileSize, effective.lastModified)
             loadPersistedSearch()
@@ -756,6 +838,21 @@ class ReaderViewModel(
     }
 
     private fun loadToc(fileSize: Long, lastModified: Long) {
+        if (isEpub) {
+            // EPUB 目录直接用自带的 nav/NCX（不读写 toc 缓存表）；不足 2 条时对提取文本跑正则识别兜底。
+            viewModelScope.launch {
+                val embedded = epubToc
+                val items = withContext(dispatchers.default) {
+                    if (embedded.size >= TocParser.MIN_ITEMS) {
+                        TocParser.normalizeLevels(embedded)
+                    } else {
+                        TocParser.normalizeLevels(TocParser.parse(fullText ?: ""))
+                    }
+                }
+                _uiState.update { it.copy(tocItems = items, tocLoaded = true) }
+            }
+            return
+        }
         viewModelScope.launch {
             val cached = runCatching { tocRepository.getCached(bookId, fileSize, lastModified) }.getOrNull()
             val rawItems = if (cached != null) {
@@ -822,6 +919,7 @@ class ReaderViewModel(
         val textLength = source.length
 
         stopPagination()
+        clearImageCache()
         val generation = ++layoutGeneration
         val safeAnchor = anchor.coerceIn(0, textLength)
         sessionAnchor = safeAnchor
@@ -842,7 +940,31 @@ class ReaderViewModel(
             textSize = fontSizePx.toFloat()
         }
         val fullCharSequence = source.subSequence(0, textLength)
-        val layout = ParagraphLayout(fullCharSequence, paint, contentWidthPx, lineHeightPx, paraGapPx)
+        // 按当前可用尺寸为每个图片占位符算块尺寸（未知尺寸/SVG 走兜底比例）；没有图片的书保持空 map 不产生开销。
+        val blocks: Map<Int, IntSize> = if (epubImages.isEmpty()) {
+            emptyMap()
+        } else {
+            val computed = HashMap<Int, IntSize>(epubImages.size)
+            for ((offset, _) in epubImages) {
+                val dims = epubImageSizes[offset]
+                computed[offset] = fitImageBlock(
+                    intrinsicW = dims?.first ?: 0,
+                    intrinsicH = dims?.second ?: 0,
+                    maxWidthPx = contentWidthPx,
+                    maxHeightPx = contentHeightPx,
+                )
+            }
+            computed
+        }
+        imageBlocks = blocks
+        val layout = ParagraphLayout(
+            text = fullCharSequence,
+            textPaint = paint,
+            widthPx = contentWidthPx,
+            lineHeightPx = lineHeightPx,
+            paraGapPx = paraGapPx,
+            imageBlocks = blocks,
+        )
         paragraphLayout = layout
         val newPaginator = Paginator(paragraphs, layout, contentHeightPx)
         paginator = newPaginator
@@ -1109,6 +1231,71 @@ class ReaderViewModel(
         }
     }
 
+    /**
+     * 解码给定占位符偏移对应的图片（IO 调度器）；结果按偏移放进约 40MB 的字节 LRU。
+     * 没有图片的书直接返回空 map，不产生额外开销；布局已切换时丢弃过期结果。
+     */
+    suspend fun loadPageImages(offsets: List<Int>): Map<Int, ImageBitmap> {
+        if (offsets.isEmpty() || epubImages.isEmpty()) return emptyMap()
+        val result = HashMap<Int, ImageBitmap>()
+        val missing = ArrayList<Pair<Int, EpubImageRef>>()
+        synchronized(imageCacheLock) {
+            for (offset in offsets) {
+                val ref = epubImages[offset] ?: continue
+                val cached = imageCache[offset]
+                if (cached != null) result[offset] = cached else missing.add(offset to ref)
+            }
+        }
+        if (missing.isEmpty()) return result
+        val file = book?.path?.let(::File) ?: return result
+        val blocks = imageBlocks
+        val generation = layoutGeneration
+        val loaded = withContext(dispatchers.io) {
+            val map = HashMap<Int, ImageBitmap>()
+            runCatching {
+                ZipFile(file).use { zip ->
+                    for ((offset, ref) in missing) {
+                        val block = blocks[offset] ?: continue
+                        val bitmap = EpubLoader.decodeImage(zip, ref.entryName, block.width, block.height) ?: continue
+                        map[offset] = bitmap.asImageBitmap()
+                    }
+                }
+            }
+            map
+        }
+        if (loaded.isEmpty() || generation != layoutGeneration) return result
+        synchronized(imageCacheLock) {
+            for ((offset, bitmap) in loaded) {
+                putImageCacheLocked(offset, bitmap)
+                result[offset] = bitmap
+            }
+        }
+        return result
+    }
+
+    private fun clearImageCache() {
+        synchronized(imageCacheLock) {
+            imageCache.clear()
+            imageCacheBytes = 0L
+        }
+    }
+
+    private fun putImageCacheLocked(offset: Int, bitmap: ImageBitmap) {
+        imageCache.remove(offset)?.let { imageCacheBytes -= imageBitmapBytes(it) }
+        imageCache[offset] = bitmap
+        imageCacheBytes += imageBitmapBytes(bitmap)
+        val iterator = imageCache.entries.iterator()
+        while (imageCacheBytes > IMAGE_CACHE_MAX_BYTES && imageCache.size > 1 && iterator.hasNext()) {
+            val eldest = iterator.next()
+            imageCacheBytes -= imageBitmapBytes(eldest.value)
+            iterator.remove()
+        }
+        if (imageCacheBytes < 0L) imageCacheBytes = 0L
+    }
+
+    private fun imageBitmapBytes(bitmap: ImageBitmap): Long =
+        bitmap.width.toLong() * bitmap.height.toLong() * 4L
+
     fun buildPageContent(page: Int): ReaderContent? = buildPageContent(activeIndex(), page)
 
     /** 用当前生效索引构建指定页（0 基）的渲染内容，不改变当前页；越界或索引/文本未就绪返回 null。 */
@@ -1167,6 +1354,8 @@ class ReaderViewModel(
         val size: Long,
         val lastModified: Long,
         val text: String?,
+        val epub: EpubDocument?,
+        val imageSizes: Map<Int, Pair<Int, Int>?>,
     )
 
     companion object {
@@ -1178,6 +1367,7 @@ class ReaderViewModel(
         const val BOOKMARK_BEFORE_CHARS = 20
         const val BOOKMARK_AFTER_CHARS = 40
         const val ENCODING_PREVIEW_CHARS = 200
+        const val IMAGE_CACHE_MAX_BYTES = 40L * 1024 * 1024
         val ENCODING_OPTIONS: List<String> = listOf("UTF-8", "GBK", "GB18030", "UTF-16LE", "UTF-16BE")
     }
 }

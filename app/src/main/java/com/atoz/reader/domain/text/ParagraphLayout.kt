@@ -3,10 +3,12 @@ package com.atoz.reader.domain.text
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.compose.ui.unit.IntSize
 
 /**
  * 分页与正文绘制共用的唯一排版实现：StaticLayout 只负责给出每行的起止偏移，
  * 行高与段间距完全由这里的 lineHeightPx / paraGapPx 和 lineAdvance 决定，不读取字体度量来算纵向位置。
+ * EPUB 图片占位段落（单字符段）由 [imageBlocks] 给出块尺寸，分页与绘制都按“块高”当作一行处理。
  */
 class ParagraphLayout(
     private val text: CharSequence,
@@ -14,6 +16,7 @@ class ParagraphLayout(
     val widthPx: Int,
     val lineHeightPx: Int,
     val paraGapPx: Int,
+    private val imageBlocks: Map<Int, IntSize> = emptyMap(),
 ) {
     private val cacheLock = Any()
 
@@ -46,6 +49,22 @@ class ParagraphLayout(
     fun lineAdvance(previousParagraph: Int, paragraph: Int): Int {
         if (previousParagraph == NO_PARAGRAPH) return lineHeightPx
         return lineHeightPx + if (previousParagraph != paragraph) paraGapPx else 0
+    }
+
+    /**
+     * 图片块段落的高度：当且仅当 range 是单个字符段且该偏移登记在 imageBlocks 中时返回块高，否则 0。
+     */
+    fun imageBlockHeight(range: IntRange): Int {
+        if (range.isEmpty() || range.first != range.last) return 0
+        return imageBlocks[range.first]?.height ?: 0
+    }
+
+    fun imageBlockSize(offset: Int): IntSize? = imageBlocks[offset]
+
+    /** 本页范围内登记为图片块的占位符偏移（升序）；没有图片时为空列表，不产生额外开销。 */
+    fun imageOffsetsIn(range: IntRange): List<Int> {
+        if (imageBlocks.isEmpty()) return emptyList()
+        return imageBlocks.keys.filter { it in range }.sorted()
     }
 
     private fun buildLayout(range: IntRange): StaticLayout {

@@ -1,6 +1,7 @@
 package com.atoz.reader.ui.shelf
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -17,10 +18,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,8 +45,8 @@ private const val COVER_LINE_HEIGHT_EM = 1.25f
 private val COVER_SHAPE = RoundedCornerShape(2.dp)
 
 @Composable
-fun BookCover(book: BookEntity, modifier: Modifier = Modifier) {
-    CoverBox(title = book.title, background = BookCoverPaper, modifier = modifier) {
+fun BookCover(book: BookEntity, modifier: Modifier = Modifier, cover: ImageBitmap? = null) {
+    CoverBox(title = book.title, background = BookCoverPaper, cover = cover, modifier = modifier) {
         if (book.missing) {
             Box(
                 modifier = Modifier
@@ -72,6 +75,7 @@ private fun CoverBox(
     title: String,
     background: Color,
     modifier: Modifier = Modifier,
+    cover: ImageBitmap? = null,
     overlay: @Composable BoxScope.() -> Unit = {},
 ) {
     Box(
@@ -80,12 +84,22 @@ private fun CoverBox(
             .background(background, COVER_SHAPE)
             .clip(COVER_SHAPE),
     ) {
-        CoverTitle(
-            title = title,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(8.dp),
-        )
+        if (cover != null) {
+            // EPUB 自带封面：按 3:4 卡片居中裁切铺满。
+            Image(
+                bitmap = cover,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize(),
+            )
+        } else {
+            CoverTitle(
+                title = title,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(8.dp),
+            )
+        }
         overlay()
     }
 }

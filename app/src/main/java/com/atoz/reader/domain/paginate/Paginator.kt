@@ -40,6 +40,37 @@ class Paginator(
         var paragraphIndex = firstParagraph
         paragraphs@ while (paragraphIndex < paragraphs.size) {
             val range = paragraphs[paragraphIndex]
+            val blockHeight = paragraphLayout.imageBlockHeight(range)
+            if (blockHeight > 0) {
+                // 图片占位段落：整段当作一个高为块高的“行”，不可拆页；页首块不加段间距。
+                val lineStart = range.first
+                if (!pageHasLine) {
+                    if (starts.size >= maxPages) {
+                        nextOffset = lineStart
+                        break@paragraphs
+                    }
+                    starts.add(lineStart)
+                    pageHasLine = true
+                    remaining = pageHeightPx - blockHeight
+                    previousParagraph = paragraphIndex
+                } else {
+                    val need = blockHeight + if (previousParagraph != paragraphIndex) paragraphLayout.paraGapPx else 0
+                    if (need <= remaining) {
+                        remaining -= need
+                        previousParagraph = paragraphIndex
+                    } else {
+                        if (starts.size >= maxPages) {
+                            nextOffset = lineStart
+                            break@paragraphs
+                        }
+                        starts.add(lineStart)
+                        remaining = pageHeightPx - blockHeight
+                        previousParagraph = paragraphIndex
+                    }
+                }
+                paragraphIndex++
+                continue
+            }
             val layout = paragraphLayout.layout(range)
             val lineCount = layout.lineCount
             val firstLine = if (paragraphIndex == firstParagraph) {

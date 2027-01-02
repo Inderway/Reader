@@ -43,6 +43,8 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.atoz.reader.data.db.entity.BookmarkEntity
+import com.atoz.reader.domain.epub.EPUB_IMAGE_LABEL
+import com.atoz.reader.domain.epub.EPUB_IMAGE_PLACEHOLDER
 import com.atoz.reader.domain.model.Theme
 import com.atoz.reader.domain.model.TocItem
 import com.atoz.reader.domain.search.SearchHit
@@ -97,11 +99,12 @@ fun ReaderSidePanel(
             theme = theme,
             value = state.searchInput,
             replaceExpanded = state.replaceExpanded,
+            allowReplace = !state.isEpub,
             onValueChange = onSearchInputChange,
             onSearch = onSearch,
             onToggleReplace = onToggleReplace,
         )
-        if (state.replaceExpanded) {
+        if (state.replaceExpanded && !state.isEpub) {
             ReplacePanel(
                 theme = theme,
                 value = state.replaceInput,
@@ -126,15 +129,17 @@ fun ReaderSidePanel(
                 PanelTab.SEARCH -> SearchTabContent(theme, state, onSearchHitClick)
             }
         }
-        TextButton(
-            onClick = onEncodingClick,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-        ) {
-            Text(
-                text = "${state.encoding.ifEmpty { "未知" }} ▾",
-                color = theme.textColor.copy(alpha = 0.75f),
-                fontSize = 13.sp,
-            )
+        if (!state.isEpub) {
+            TextButton(
+                onClick = onEncodingClick,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = "${state.encoding.ifEmpty { "未知" }} ▾",
+                    color = theme.textColor.copy(alpha = 0.75f),
+                    fontSize = 13.sp,
+                )
+            }
         }
     }
 }
@@ -144,6 +149,7 @@ private fun SearchRow(
     theme: Theme,
     value: String,
     replaceExpanded: Boolean,
+    allowReplace: Boolean,
     onValueChange: (String) -> Unit,
     onSearch: () -> Unit,
     onToggleReplace: () -> Unit,
@@ -195,15 +201,17 @@ private fun SearchRow(
         ) {
             Text("搜索", color = theme.textColor, fontSize = 14.sp)
         }
-        TextButton(
-            onClick = onToggleReplace,
-            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
-        ) {
-            Text(
-                text = if (replaceExpanded) "▴" else "▾",
-                color = theme.textColor.copy(alpha = 0.75f),
-                fontSize = 16.sp,
-            )
+        if (allowReplace) {
+            TextButton(
+                onClick = onToggleReplace,
+                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp),
+            ) {
+                Text(
+                    text = if (replaceExpanded) "▴" else "▾",
+                    color = theme.textColor.copy(alpha = 0.75f),
+                    fontSize = 16.sp,
+                )
+            }
         }
     }
 }
@@ -473,16 +481,16 @@ private fun SearchTabContent(
         LazyColumn(modifier = Modifier.fillMaxSize()) {
             items(items = state.searchHits, key = { it.ordinal }) { hit ->
                 val annotated = buildAnnotatedString {
-                    append(hit.before)
+                    append(displaySnippet(hit.before))
                     withStyle(
                         SpanStyle(
                             background = theme.matchBgColor,
                             fontWeight = FontWeight.Bold,
                         ),
                     ) {
-                        append(hit.match)
+                        append(displaySnippet(hit.match))
                     }
-                    append(hit.after)
+                    append(displaySnippet(hit.after))
                 }
                 Text(
                     text = annotated,
@@ -528,17 +536,30 @@ private fun bookmarkExcerpt(bookmark: BookmarkEntity, theme: Theme): AnnotatedSt
     val beforeLength = minOf(ReaderViewModel.BOOKMARK_BEFORE_CHARS.toLong(), bookmark.offset.coerceAtLeast(0L)).toInt()
     val highlightStart = beforeLength.coerceIn(0, excerpt.length)
     val highlightEnd = (highlightStart + 1).coerceAtMost(excerpt.length)
+    // 展示时把 EPUB 图片占位符 U+FFFC 替换成“［图片］”，再按替换前后的长度差换算高亮下标。
+    val display = displaySnippet(excerpt)
+    val displayStart = displaySnippet(excerpt.substring(0, highlightStart)).length.coerceIn(0, display.length)
+    val highlightWasPlaceholder = highlightStart < excerpt.length && excerpt[highlightStart] == EPUB_IMAGE_PLACEHOLDER
+    val displayEnd = if (highlightWasPlaceholder) {
+        (displayStart + EPUB_IMAGE_LABEL.length).coerceAtMost(display.length)
+    } else {
+        (displayStart + 1).coerceAtMost(display.length)
+    }
     return buildAnnotatedString {
-        append(excerpt)
-        if (highlightStart < highlightEnd) {
+        append(display)
+        if (highlightStart < highlightEnd && displayStart < displayEnd) {
             addStyle(
                 SpanStyle(background = theme.matchBgColor, fontWeight = FontWeight.Bold),
-                highlightStart,
-                highlightEnd,
+                displayStart,
+                displayEnd,
             )
         }
     }
 }
+
+/** 书签摘要、搜索结果等展示用文本：把正文里的图片占位符替换成可读文字。 */
+private fun displaySnippet(text: String): String =
+    text.replace(EPUB_IMAGE_PLACEHOLDER.toString(), EPUB_IMAGE_LABEL)
 
 private fun formatBookmarkTime(millis: Long): String =
     Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).format(BOOKMARK_TIME_FORMATTER)

@@ -2,6 +2,7 @@ package com.atoz.reader.core
 
 import android.content.Context
 import com.atoz.reader.data.db.AppDatabase
+import com.atoz.reader.data.fs.CoverStore
 import com.atoz.reader.data.repo.BackupStore
 import com.atoz.reader.data.repo.BookRepository
 import com.atoz.reader.data.repo.BookmarkRepository
@@ -28,8 +29,9 @@ class AppContainer(context: Context) {
     val settingsRepository: SettingsRepository by lazy {
         SettingsRepository(database.kvDao(), dispatchers)
     }
-    val bookRepository: BookRepository by lazy { BookRepository(database, dispatchers, backupStore) }
-    val folderRepository: FolderRepository by lazy { FolderRepository(database, dispatchers, backupStore) }
+    val coverStore: CoverStore by lazy { CoverStore(File(appContext.filesDir, "covers"), dispatchers) }
+    val bookRepository: BookRepository by lazy { BookRepository(database, dispatchers, backupStore, coverStore) }
+    val folderRepository: FolderRepository by lazy { FolderRepository(database, dispatchers, backupStore, coverStore) }
     val pageCacheRepository: PageCacheRepository by lazy {
         PageCacheRepository(database.pageCacheDao(), dispatchers)
     }

@@ -4,7 +4,10 @@ import androidx.room.withTransaction
 import com.atoz.reader.core.AppDispatchers
 import com.atoz.reader.data.db.AppDatabase
 import com.atoz.reader.data.db.entity.BookEntity
+import com.atoz.reader.data.db.entity.FolderEntity
+import com.atoz.reader.data.fs.CoverStore
 import com.atoz.reader.data.fs.EncodingDetector
+import com.atoz.reader.data.fs.EpubLoader
 import com.atoz.reader.data.fs.FileAccess
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -15,6 +18,8 @@ data class SkippedBook(val path: String, val title: String)
 data class AddBooksResult(
     val added: List<BookEntity>,
     val skipped: List<SkippedBook>,
+    /** 本次新建的文件夹名，按创建顺序且已去重。 */
+    val createdFolders: List<String> = emptyList(),
 )
 
 sealed interface RelocateResult {
@@ -28,6 +33,7 @@ class BookRepository(
     private val database: AppDatabase,
     private val dispatchers: AppDispatchers,
     private val backupStore: BackupStore,
+    private val coverStore: CoverStore? = null,
 ) {
     private val bookDao = database.bookDao()
     private val folderDao = database.folderDao()
@@ -50,38 +56,72 @@ class BookRepository(
         withContext(dispatchers.io) { bookDao.updateFileMeta(bookId, fileSize, lastModified) }
     }
 
-    suspend fun addBooks(paths: List<String>): AddBooksResult = withContext(dispatchers.io) {
-        val prepared = prepareBooks(paths)
-        val added = mutableListOf<BookEntity>()
-        val skipped = mutableListOf<SkippedBook>()
-        val now = System.currentTimeMillis()
-        database.withTransaction {
-            var nextOrder = nextRootSortOrder()
-            for (item in prepared) {
-                // 路径唯一索引不允许重复，已存在的引用保持原数据不动。
-                val existing = bookDao.getByPath(item.path)
-                if (existing != null) {
-                    skipped += SkippedBook(existing.path, existing.title)
-                    continue
+    /**
+     * 加入书架。groupByParentFolder 为 true 时按文件直接父目录名归类到书架文件夹（卷根目录下的文件仍放根层）；
+     * 同名文件夹复用已有项，不存在时追加到根层末尾。默认为 false，保持隔空传书等调用方的原有行为。
+     */
+    suspend fun addBooks(paths: List<String>, groupByParentFolder: Boolean = false): AddBooksResult =
+        withContext(dispatchers.io) {
+            val prepared = prepareBooks(paths, groupByParentFolder)
+            val added = mutableListOf<BookEntity>()
+            val skipped = mutableListOf<SkippedBook>()
+            val createdFolders = mutableListOf<String>()
+            val now = System.currentTimeMillis()
+            database.withTransaction {
+                var nextOrder = nextRootSortOrder()
+                // 文件所在父文件夹名 → 文件夹 id；先放入书架已有的同名文件夹（getAll 按 sortOrder、id 排序，取第一个）。
+                val folderIds = HashMap<String, Long>()
+                for (folder in folderDao.getAll()) {
+                    if (folder.name !in folderIds) folderIds[folder.name] = folder.id
                 }
-                val entity = BookEntity(
-                    path = item.path,
-                    title = item.title,
-                    folderId = null,
-                    sortOrder = nextOrder++,
-                    encoding = item.encoding,
-                    fileSize = item.fileSize,
-                    lastModified = item.lastModified,
-                    anchor = 0,
-                    missing = item.missing,
-                    addedAt = now,
-                )
-                val id = bookDao.insert(entity)
-                added += entity.copy(id = id)
+                for (item in prepared) {
+                    // 路径唯一索引不允许重复，已存在的引用保持原数据不动（不移动、不为其单独建文件夹）。
+                    val existing = bookDao.getByPath(item.path)
+                    if (existing != null) {
+                        skipped += SkippedBook(existing.path, existing.title)
+                        continue
+                    }
+                    val folderName = item.parentFolderName
+                    var folderId: Long? = null
+                    val sortOrder: Int
+                    if (folderName != null) {
+                        val resolvedId = folderIds[folderName] ?: run {
+                            val newId = folderDao.insert(
+                                FolderEntity(
+                                    name = folderName,
+                                    sortOrder = nextOrder++,
+                                    createdAt = now,
+                                ),
+                            )
+                            folderIds[folderName] = newId
+                            createdFolders += folderName
+                            newId
+                        }
+                        folderId = resolvedId
+                        // 归入文件夹的图书追加到该文件夹内末尾。
+                        sortOrder = (bookDao.getByFolder(resolvedId).maxOfOrNull { it.sortOrder } ?: -1) + 1
+                    } else {
+                        // 根层图书与文件夹共用排序号空间，追加到根层末尾。
+                        sortOrder = nextOrder++
+                    }
+                    val entity = BookEntity(
+                        path = item.path,
+                        title = item.title,
+                        folderId = folderId,
+                        sortOrder = sortOrder,
+                        encoding = item.encoding,
+                        fileSize = item.fileSize,
+                        lastModified = item.lastModified,
+                        anchor = 0,
+                        missing = item.missing,
+                        addedAt = now,
+                    )
+                    val id = bookDao.insert(entity)
+                    added += entity.copy(id = id)
+                }
             }
+            AddBooksResult(added, skipped, createdFolders)
         }
-        AddBooksResult(added, skipped)
-    }
 
     /**
      * 删除图书引用及附属数据（含 filesDir/tx 备份清理）。
@@ -96,7 +136,7 @@ class BookRepository(
             database.withTransaction {
                 for (id in distinct) {
                     bookDao.getById(id)?.let { paths += it.path }
-                    cleanBookRows(database, id, backupStore)
+                    cleanBookRows(database, id, backupStore, coverStore)
                     bookDao.deleteById(id)
                 }
             }
@@ -120,13 +160,19 @@ class BookRepository(
     suspend fun relocate(bookId: Long, newPath: String): RelocateResult = withContext(dispatchers.io) {
         val normalized = FileAccess.normalizePath(newPath)
         val file = File(normalized)
-        if (!FileAccess.isTxtFile(file) || !file.canRead()) {
-            return@withContext RelocateResult.InvalidFile("所选文件不是可读的 txt")
+        if (!FileAccess.isBookFile(file) || !file.canRead()) {
+            return@withContext RelocateResult.InvalidFile("所选文件不是可读的图书文件")
         }
-        val encoding = EncodingDetector.detect(file).name()
+        val isEpub = FileAccess.isEpubFile(file)
+        // EPUB 不做编码检测；书名优先用 OPF 的 dc:title，读不到时退回文件名。
+        val encoding = if (isEpub) Charsets.UTF_8.name() else EncodingDetector.detect(file).name()
         val fileSize = file.length()
         val lastModified = file.lastModified()
-        val title = FileAccess.titleFromFile(file)
+        val title = if (isEpub) {
+            EpubLoader.readTitle(file)?.takeIf { it.isNotBlank() } ?: FileAccess.titleFromFile(file)
+        } else {
+            FileAccess.titleFromFile(file)
+        }
 
         var result: RelocateResult = RelocateResult.NotFound(bookId)
         database.withTransaction {
@@ -155,10 +201,14 @@ class BookRepository(
             database.kvDao().delete(TocRepository.metaKey(bookId))
             result = RelocateResult.Success(updated)
         }
+        if (result is RelocateResult.Success) {
+            // 封面按（bookId, 文件指纹）命名，换文件后清理旧封面，下次显示时按新文件重新提取。
+            coverStore?.delete(bookId)
+        }
         result
     }
 
-    private suspend fun prepareBooks(paths: List<String>): List<PreparedBook> {
+    private suspend fun prepareBooks(paths: List<String>, groupByParentFolder: Boolean): List<PreparedBook> {
         val seen = HashSet<String>()
         val result = mutableListOf<PreparedBook>()
         for (raw in paths) {
@@ -166,18 +216,30 @@ class BookRepository(
             if (!seen.add(normalized)) continue
             val file = File(normalized)
             val readable = FileAccess.isReadableFile(file)
-            val encoding = if (readable) {
-                EncodingDetector.detect(file).name()
+            val isEpub = FileAccess.isEpubFile(file)
+            val encoding = when {
+                !readable -> Charsets.UTF_8.name()
+                isEpub -> Charsets.UTF_8.name()
+                else -> EncodingDetector.detect(file).name()
+            }
+            val title = if (isEpub && readable) {
+                EpubLoader.readTitle(file)?.takeIf { it.isNotBlank() } ?: FileAccess.titleFromFile(file)
             } else {
-                Charsets.UTF_8.name()
+                FileAccess.titleFromFile(file)
+            }
+            val parentFolderName = if (groupByParentFolder) {
+                FileAccess.shelfParentFolderName(normalized)
+            } else {
+                null
             }
             result += PreparedBook(
                 path = normalized,
-                title = FileAccess.titleFromFile(file),
+                title = title,
                 encoding = encoding,
                 fileSize = if (readable) file.length() else 0,
                 lastModified = if (readable) file.lastModified() else 0,
                 missing = !readable,
+                parentFolderName = parentFolderName,
             )
         }
         return result
@@ -196,6 +258,7 @@ class BookRepository(
         val fileSize: Long,
         val lastModified: Long,
         val missing: Boolean,
+        val parentFolderName: String?,
     )
 
     companion object {

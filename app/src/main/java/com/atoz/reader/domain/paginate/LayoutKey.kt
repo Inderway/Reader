@@ -7,7 +7,7 @@ object LayoutKey {
     const val DEFAULT_FONT_ID = "SourceHanSansCN-Medium"
 
     /** 分页算法变更时递增，使旧布局键的缓存失效。 */
-    const val PAGINATOR_VERSION = 2
+    const val PAGINATOR_VERSION = 3
 
     /** 主题不进布局键：换主题只换颜色，不需要重新分页。 */
     fun of(

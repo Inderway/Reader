@@ -33,7 +33,7 @@ fun ReaderAppRoot(
     startupMessages: List<String> = emptyList(),
 ) {
     val shelfViewModel = rememberViewModel(ShelfViewModel::class.java) {
-        ShelfViewModel(container.bookRepository, container.folderRepository, container.dispatchers)
+        ShelfViewModel(container.bookRepository, container.folderRepository, container.dispatchers, container.coverStore)
     }
     val appScope = rememberCoroutineScope()
     var nextSessionId by remember { mutableLongStateOf(0L) }

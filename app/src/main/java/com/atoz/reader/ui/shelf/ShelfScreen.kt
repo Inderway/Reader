@@ -45,6 +45,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -55,6 +56,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -610,6 +612,7 @@ private fun ShelfRootGrid(
                         dragTarget.bookId == item.book.id
                     ShelfBookCard(
                         book = item.book,
+                        viewModel = viewModel,
                         batchMode = state.batchMode,
                         selected = item.book.id in state.selectedBookIds,
                         highlighted = highlighted,
@@ -728,6 +731,7 @@ private fun FolderPopup(
                         dragTarget.bookId == book.id
                     ShelfBookCard(
                         book = book,
+                        viewModel = viewModel,
                         batchMode = state.batchMode,
                         selected = book.id in state.selectedBookIds,
                         highlighted = highlighted,
@@ -750,6 +754,7 @@ private fun FolderPopup(
 @Composable
 private fun ShelfBookCard(
     book: BookEntity,
+    viewModel: ShelfViewModel,
     batchMode: Boolean,
     selected: Boolean,
     highlighted: Boolean,
@@ -764,6 +769,15 @@ private fun ShelfBookCard(
     sourceFolderId: Long?,
 ) {
     val myCoords = remember { mutableStateOf<LayoutCoordinates?>(null) }
+    // 仅 EPUB 有封面；按键（文件指纹）异步加载，换书/文件变化后重新取。
+    val cover by produceState<ImageBitmap?>(
+        initialValue = null,
+        key1 = book.id,
+        key2 = book.fileSize,
+        key3 = book.lastModified,
+    ) {
+        value = viewModel.loadCover(book)
+    }
     val gestureModifier = Modifier.shelfItemGestures(
         key = rectKey,
         itemCoords = { myCoords.value },
@@ -798,7 +812,7 @@ private fun ShelfBookCard(
                 .fillMaxWidth()
                 .aspectRatio(0.75f),
         ) {
-            BookCover(book = book, modifier = Modifier.fillMaxSize())
+            BookCover(book = book, modifier = Modifier.fillMaxSize(), cover = cover)
             if (highlighted) {
                 Box(
                     modifier = Modifier
@@ -1089,7 +1103,7 @@ private fun ShelfDialogs(
                 title = { Text("文件缺失", color = ShelfText) },
                 text = {
                     Text(
-                        text = "《${dialog.title}》的文件不存在或不可读。重新定位可改选另一个 txt；移除引用不会删除本地文件。",
+                        text = "《${dialog.title}》的文件不存在或不可读。重新定位可改选另一个图书文件；移除引用不会删除本地文件。",
                         color = ShelfText,
                     )
                 },

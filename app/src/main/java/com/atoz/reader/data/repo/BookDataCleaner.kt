@@ -1,6 +1,7 @@
 package com.atoz.reader.data.repo
 
 import com.atoz.reader.data.db.AppDatabase
+import com.atoz.reader.data.fs.CoverStore
 import java.io.File
 
 /**
@@ -10,6 +11,7 @@ internal suspend fun cleanBookRows(
     database: AppDatabase,
     bookId: Long,
     backupStore: BackupStore? = null,
+    coverStore: CoverStore? = null,
 ) {
     if (backupStore != null) {
         // 先按事务记录清理应用私有目录里的回滚备份文件，再删数据库行。
@@ -26,6 +28,8 @@ internal suspend fun cleanBookRows(
     database.transactionDao().deleteByBook(bookId)
     // 目录缓存的文件指纹存在 kv 里，不清理会在重导入同 id 时造成脏命中。
     database.kvDao().delete(TocRepository.metaKey(bookId))
+    // 清理应用私有目录里的封面缓存文件，避免重导入同 id 时误用旧封面。
+    coverStore?.delete(bookId)
 }
 
 /**

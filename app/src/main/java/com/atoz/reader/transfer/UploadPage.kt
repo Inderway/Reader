@@ -51,10 +51,10 @@ object UploadPage {
 <body>
 <div class="wrap">
   <h1>隔空传书</h1>
-  <p class="hint">把 .txt 文件拖到下方区域，或点击“选择文件”。可一次选择多个，页面会逐个上传并显示进度；单个文件不超过 1GB，非 .txt 文件会被拒绝，同名文件会自动改名（不覆盖）。</p>
+  <p class="hint">把 .txt 或 .epub 文件拖到下方区域，或点击“选择文件”。可一次选择多个，页面会逐个上传并显示进度；单个文件不超过 1GB，非 .txt / .epub 文件会被拒绝，同名文件会自动改名（不覆盖）。</p>
   <div id="drop" class="drop">
-    <input id="picker" type="file" accept=".txt,text/plain" multiple hidden>
-    <div class="dropText">把 .txt 文件拖到这里<br><button id="choose" type="button">选择文件</button></div>
+    <input id="picker" type="file" accept=".txt,.epub,text/plain,application/epub+zip" multiple hidden>
+    <div class="dropText">把 .txt / .epub 文件拖到这里<br><button id="choose" type="button">选择文件</button></div>
   </div>
   <div id="queueWrap" class="box hidden">
     <h2>上传队列</h2>
@@ -107,8 +107,10 @@ object UploadPage {
       var file = fileList[i];
       var name = file.name || '';
       var lower = name.toLowerCase();
-      if (lower.length <= 4 || lower.slice(-4) !== '.txt') {
-        addRow(name, '仅支持 .txt 文件', 'error');
+      var validExt = (lower.length > 4 && lower.slice(-4) === '.txt') ||
+        (lower.length > 5 && lower.slice(-5) === '.epub');
+      if (!validExt) {
+        addRow(name, '仅支持 .txt / .epub 文件', 'error');
         continue;
       }
       if (file.size > 1073741824) {
@@ -184,7 +186,7 @@ object UploadPage {
   }
 
   function errorText(status) {
-    if (status === 400) return '文件名不合法或不是 .txt 文件（400）';
+    if (status === 400) return '文件名不合法或不是 .txt / .epub 文件（400）';
     if (status === 411) return '缺少文件长度（411）';
     if (status === 413) return '文件超过 1GB 上限（413）';
     if (status === 500) return '服务端写入失败（500）';

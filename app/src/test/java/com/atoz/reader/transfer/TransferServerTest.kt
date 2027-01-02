@@ -102,6 +102,26 @@ class TransferServerTest {
     }
 
     @Test
+    fun uploadsEpubWithLowercaseExtension() {
+        val s = startServer()
+        val bytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x00, 0x7F, 0xFF.toByte())
+        val res = httpRequest(
+            "POST",
+            uploadUrl(s.listeningPort, "我的 书.EPUB"),
+            bytes,
+        )
+        assertEquals(200, res.code)
+        assertTrue(res.body.contains("\"name\":\"我的 书.epub\""))
+        val saved = File(targetDir, "我的 书.epub")
+        assertTrue(saved.isFile)
+        assertArrayEquals(bytes, saved.readBytes())
+        // 同名再传按 epub 扩展名编号，不覆盖原文件。
+        val res2 = httpRequest("POST", uploadUrl(s.listeningPort, "我的 书.EPUB"), bytes)
+        assertTrue(res2.body.contains("\"name\":\"我的 书(1).epub\""))
+        assertTrue(File(targetDir, "我的 书(1).epub").isFile)
+    }
+
+    @Test
     fun uploadsLargerBinarySafeTxtStreaming() {
         val s = startServer()
         val content = buildString { repeat(30_000) { append("第").append(it).append("行 测试内容 with ascii.\n") } }
@@ -170,7 +190,11 @@ class TransferServerTest {
         assertEquals("x.txt", sanitizeUploadFileName("../../x.TXT"))
         assertEquals("spaced.txt", sanitizeUploadFileName("  spaced.txt  "))
         assertEquals("book.txt", sanitizeUploadFileName("dir/book.Txt"))
+        assertEquals("novel.epub", sanitizeUploadFileName("a/b\\novel.EPUB"))
+        assertEquals("x.epub", sanitizeUploadFileName("../../x.Epub"))
         assertNull(sanitizeUploadFileName(""))
+        assertNull(sanitizeUploadFileName(".epub"))
+        assertNull(sanitizeUploadFileName("evil.epub.exe"))
         assertNull(sanitizeUploadFileName(".."))
         assertNull(sanitizeUploadFileName("a/b/.."))
         assertNull(sanitizeUploadFileName("evil.exe"))

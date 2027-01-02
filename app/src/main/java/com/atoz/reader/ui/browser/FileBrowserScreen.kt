@@ -151,6 +151,45 @@ fun FileBrowserScreen(
             },
         )
     }
+
+    val importConfirm = state.importConfirm
+    if (importConfirm != null) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissImport,
+            containerColor = BookCoverPaper,
+            title = { Text("导入图书", color = ShelfText) },
+            text = {
+                Column {
+                    Text(
+                        text = "已选择 ${importConfirm.paths.size} 本图书。是否导入目录信息？勾选后按图书所在文件夹在书架上新建或复用同名文件夹；不勾选则直接导入到书架。",
+                        color = ShelfText,
+                    )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(
+                            checked = importConfirm.withDirectoryInfo,
+                            onCheckedChange = viewModel::setImportDirectoryInfo,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = ShelfAccent,
+                                uncheckedColor = ShelfTextSecondary,
+                                checkmarkColor = BookCoverPaper,
+                            ),
+                        )
+                        Text("导入目录信息", color = ShelfText)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmImport) {
+                    Text("导入", color = ShelfText)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissImport) {
+                    Text("取消", color = ShelfText)
+                }
+            },
+        )
+    }
 }
 
 @Composable
@@ -304,7 +343,7 @@ private fun BrowserContent(
                         text = if (mode is FileBrowserMode.PickFolder) {
                             "此文件夹下没有子目录，可直接选择当前文件夹"
                         } else {
-                            "此文件夹下没有子目录或 txt 文件"
+                            "此文件夹下没有子目录或图书文件"
                         },
                         color = ShelfTextSecondary,
                         fontSize = 14.sp,
@@ -395,7 +434,7 @@ private fun PermissionGuide(
             )
             Spacer(modifier = Modifier.height(12.dp))
             Text(
-                text = "Reader 只保存图书路径并直接读取本地 txt，需要该权限才能浏览目录和添加图书。授权后返回本页即可继续。",
+                text = "Reader 只保存图书路径并直接读取本地图书文件，需要该权限才能浏览目录和添加图书。授权后返回本页即可继续。",
                 color = ShelfTextSecondary,
                 fontSize = 14.sp,
                 textAlign = TextAlign.Center,

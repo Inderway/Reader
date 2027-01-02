@@ -11,17 +11,21 @@ import java.nio.file.Files
 class FileAccessTest {
 
     @Test
-    fun listsDirectoriesAndTxtFilesOnly() {
+    fun listsDirectoriesAndBookFilesOnly() {
         val dir = Files.createTempDirectory("reader-dir").toFile()
         try {
             File(dir, "b.txt").writeText("b")
             File(dir, "A.TXT").writeText("a")
+            File(dir, "C.epub").writeText("c")
             File(dir, "note.md").writeText("md")
             File(dir, "sub").mkdir()
             File(dir, "sub/inside.txt").writeText("x")
 
             val listing = FileAccess.listDirectory(dir)!!
-            assertEquals(listOf("a.txt", "b.txt").map { it.uppercase() }, listing.txtFiles.map { it.name.uppercase() })
+            assertEquals(
+                listOf("a.txt", "b.txt", "c.epub").map { it.uppercase() }.sorted(),
+                listing.bookFiles.map { it.name.uppercase() }.sorted(),
+            )
             assertEquals(1, listing.directories.size)
             assertEquals("sub", listing.directories.first().name)
         } finally {
@@ -41,13 +45,20 @@ class FileAccessTest {
     }
 
     @Test
-    fun identifiesTxtFiles() {
+    fun identifiesTxtAndEpubFiles() {
         val dir = Files.createTempDirectory("reader-txt").toFile()
         try {
             val txt = File(dir, "book.TXT").apply { writeText("x") }
+            val epub = File(dir, "book.EPUB").apply { writeText("x") }
             val md = File(dir, "book.md").apply { writeText("x") }
             assertTrue(FileAccess.isTxtFile(txt))
+            assertFalse(FileAccess.isTxtFile(epub))
             assertFalse(FileAccess.isTxtFile(md))
+            assertTrue(FileAccess.isEpubFile(epub))
+            assertFalse(FileAccess.isEpubFile(txt))
+            assertTrue(FileAccess.isBookFile(txt))
+            assertTrue(FileAccess.isBookFile(epub))
+            assertFalse(FileAccess.isBookFile(md))
             assertTrue(FileAccess.isReadableFile(txt))
             assertFalse(FileAccess.isReadableFile(File(dir, "missing.txt")))
         } finally {

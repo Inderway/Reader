@@ -1,10 +1,12 @@
 package com.atoz.reader.ui.shelf
 
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.atoz.reader.core.AppDispatchers
 import com.atoz.reader.data.db.entity.BookEntity
 import com.atoz.reader.data.db.entity.FolderEntity
+import com.atoz.reader.data.fs.CoverStore
 import com.atoz.reader.data.repo.BookRepository
 import com.atoz.reader.data.repo.FolderRepository
 import com.atoz.reader.domain.shelf.ShelfArrangement
@@ -85,6 +87,7 @@ class ShelfViewModel(
     private val bookRepository: BookRepository,
     private val folderRepository: FolderRepository,
     private val dispatchers: AppDispatchers,
+    private val coverStore: CoverStore? = null,
 ) : ViewModel() {
 
     private data class Selection(
@@ -134,6 +137,9 @@ class ShelfViewModel(
     fun clearMessage() {
         _message.value = null
     }
+
+    /** 书架封面：仅 EPUB 有封面（CoverStore 内部带内存/磁盘缓存），txt 或失败返回 null。 */
+    suspend fun loadCover(book: BookEntity): ImageBitmap? = coverStore?.cover(book)
 
     fun onBookClick(book: BookEntity) {
         if (selection.value.batchMode) {
